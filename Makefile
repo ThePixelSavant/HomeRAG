@@ -256,4 +256,4 @@ tenant-delete:          ## Drop a tenant's index and tokens: make tenant-delete 
 ## --- development ---------------------------------------------------------
 
 test:                   ## Run the test suite inside the worker image
-	$(COMPOSE) run --rm --entrypoint pytest ingestion-worker -q
+	$(COMPOSE) run --rm --entrypoint pytest ingestion-worker -q -p no:cacheprovider

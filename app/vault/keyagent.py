@@ -10,7 +10,9 @@ unless I deliberately allow it" -- it is enforced, not policy.
 
 from __future__ import annotations
 
+import ctypes
 import logging
+import sys
 import threading
 import time
 
@@ -19,6 +21,33 @@ from app.vault import crypto
 from app.vault.crypto import VaultSealed
 
 logger = logging.getLogger(__name__)
+
+_PR_SET_DUMPABLE = 4
+
+
+def deny_same_uid_inspection() -> None:
+    """Mark this process non-dumpable before it ever holds a key.
+
+    The ingest parse worker runs as the same uid in the same container, and so
+    would any process a parser exploit started. Same uid is normally enough to
+    open /proc/<pid>/mem, ptrace, or process_vm_readv this process, which reads
+    the key straight out of memory. A non-dumpable process refuses all three to
+    anything without CAP_SYS_PTRACE, which Docker does not grant by default.
+    It also stops a core dump writing the key to disk.
+
+    Children are unaffected: execve resets the flag, so the parse worker is an
+    ordinary process and nothing it does changes this one's state.
+
+    Fails closed on Linux: a key holder that could not protect itself should
+    not go on to derive the key.
+    """
+    if not sys.platform.startswith("linux"):
+        logger.warning("Cannot mark the key holder non-dumpable on %s", sys.platform)
+        return
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0) != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, "prctl(PR_SET_DUMPABLE, 0) failed; refusing to hold the vault key")
 
 
 class KeyAgent:
@@ -48,6 +77,7 @@ class KeyAgent:
     # -- lifecycle --------------------------------------------------------
 
     def unlock(self, passphrase: str, ttl_seconds: int | None = None) -> None:
+        deny_same_uid_inspection()
         key = crypto.derive_key(passphrase)
         if not crypto.check_verifier(key):
             raise crypto.WrongPassphrase("That passphrase does not match this vault.")

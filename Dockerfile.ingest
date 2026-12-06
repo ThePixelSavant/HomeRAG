@@ -37,14 +37,18 @@ COPY pyproject.toml .
 # The examples only: .env itself never enters an image.
 COPY docker-compose.yml docker-compose.tenant.yml .env.example .env.vault.example ./
 
-# Create the user and hand it the two directories it writes to: /app (pytest
-# drops its cache there) and /models (the embedding cache). Done before the
-# model download so the cached files are owned by the user that will read
+# Create the user and hand it /models (the embedding cache) only. Done before
+# the model download so the cached files are owned by the user that will read
 # them, rather than by root.
+#
+# /app stays root-owned and read-only to this user. The parse worker runs as
+# this same uid, and a parser exploit there could otherwise rewrite modules the
+# key-holding parent imports later in the run. `make test` disables pytest's
+# cache provider, which was the only thing that wrote here.
 RUN groupadd -g "$RAG_GID" app \
     && useradd -u "$RAG_UID" -g "$RAG_GID" -m -s /usr/sbin/nologin app \
     && mkdir -p /models \
-    && chown -R "$RAG_UID:$RAG_GID" /app /models
+    && chown -R "$RAG_UID:$RAG_GID" /models
 
 USER app
 
