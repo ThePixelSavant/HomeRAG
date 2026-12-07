@@ -854,7 +854,9 @@ def cmd_rebuild_index(args) -> int:
     else:
         qdrant_store.drop_collection()
     with state.writer() as conn:
-        conn.execute("DELETE FROM documents WHERE tier=?", (Tier.OPEN.value,))
+        # Blank the hashes, never delete rows: a row is the only home of a
+        # tombstone and of every lifecycle flag.
+        state.mark_for_reembed(conn)
     qdrant_store.init_collection()
     return _run([s for s in all_sources() if not s.is_vault], force=True, dry_run=False)
 

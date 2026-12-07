@@ -881,6 +881,39 @@ def test_reindex_keeps_tombstones_and_lifecycle(state_db, monkeypatch):
     assert rows["old"]["content_hash"] == rows["live"]["content_hash"] == ""
 
 
+def test_rebuild_index_keeps_tombstones_and_lifecycle(state_db, monkeypatch):
+    """rebuild-index used to DELETE every open-tier row, so a retracted file
+    still on disk was embedded again as active."""
+    import argparse
+
+    from app import documents, ingest
+    from app.pipeline import qdrant_store, state
+    from app.sources import Source
+
+    with state.writer() as conn:
+        _doc(conn, "gone", "bad-spec.md")
+        _doc(conn, "old", "rack-plan.md")
+        _doc(conn, "live", "topology.md")
+        state.set_lifecycle(conn, "gone", documents.RETRACTED, reason="wrong")
+        state.set_lifecycle(conn, "old", documents.SUPERSEDED, reason="replaced")
+    monkeypatch.setattr(ingest, "all_sources", lambda: [Source(id="s", type="local", domain="notes")])
+    monkeypatch.setattr(ingest, "_run", lambda sources, force, dry_run: 0)
+    monkeypatch.setattr(qdrant_store, "is_tenant", lambda: False)
+    monkeypatch.setattr(qdrant_store, "drop_collection", lambda: None)
+    monkeypatch.setattr(qdrant_store, "init_collection", lambda: None)
+
+    assert ingest.cmd_rebuild_index(argparse.Namespace(yes=True)) == 0
+
+    with state.reader() as conn:
+        rows = {r["doc_id"]: r for r in conn.execute("SELECT * FROM documents")}
+        assert "gone" in state.tombstones(conn, "s")
+    assert set(rows) == {"gone", "old", "live"}
+    assert rows["gone"]["lifecycle"] == documents.RETRACTED
+    assert rows["old"]["lifecycle"] == documents.SUPERSEDED
+    assert rows["old"]["lifecycle_reason"] == "replaced"
+    assert rows["old"]["content_hash"] == rows["live"]["content_hash"] == ""
+
+
 def test_flagged_pages_leave_out_retracted_documents(state_db):
     from app import documents
     from app.pipeline import state
