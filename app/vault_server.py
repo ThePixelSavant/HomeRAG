@@ -13,8 +13,10 @@ including Open WebUI, handing the model a way to try passphrases.
 from __future__ import annotations
 
 import logging
+from typing import Annotated
 
 from mcp.server.mcpserver import Context, MCPServer
+from pydantic import Field
 
 from app import documents
 from app.config import settings
@@ -85,7 +87,7 @@ def _pending(exc: grants.PendingApproval) -> dict:
 def search_vault(
     query: str,
     domains: list[str] | None = None,
-    limit: int = 5,
+    limit: Annotated[int, Field(ge=1, le=service.MAX_SEARCH_LIMIT)] = 5,
     include_superseded: bool = False,
     include_stale: bool = False,
     ctx: Context | None = None,
@@ -131,11 +133,17 @@ def search_vault(
         return _denied(exc, "IDENTITY_REJECTED")
     except PermissionError as exc:
         return _denied(exc, "NOT_PERMITTED")
+    except ValueError as exc:
+        return _denied(exc, "INVALID_ARGUMENT")
 
 
 @mcp.tool()
 def fetch_context(
-    doc_id: str, chunk_index: int, before: int = 1, after: int = 1, ctx: Context | None = None
+    doc_id: str,
+    chunk_index: Annotated[int, Field(ge=0)],
+    before: Annotated[int, Field(ge=0, le=service.MAX_CONTEXT_WINDOW)] = 1,
+    after: Annotated[int, Field(ge=0, le=service.MAX_CONTEXT_WINDOW)] = 1,
+    ctx: Context | None = None,
 ) -> dict:
     """Return the chunks either side of a vault search result, in order.
 
@@ -164,6 +172,8 @@ def fetch_context(
         return _denied(exc, "IDENTITY_REJECTED")
     except PermissionError as exc:
         return _denied(exc, "NOT_PERMITTED")
+    except ValueError as exc:
+        return _denied(exc, "INVALID_ARGUMENT")
 
 
 @mcp.tool()
@@ -173,7 +183,7 @@ def query_ledger(
     merchant: str | None = None,
     category: str | None = None,
     group_by: str | None = None,
-    limit: int = 100,
+    limit: Annotated[int, Field(ge=1, le=service.MAX_LEDGER_LIMIT)] = 100,
     ctx: Context | None = None,
 ) -> dict:
     """Aggregate receipts and transactions with exact arithmetic.

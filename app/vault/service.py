@@ -38,6 +38,23 @@ LEDGER_FILTERS = {"merchant", "category", "payment_method", "currency"}
 LEDGER_GROUPS = {"month": "substr(txn_date,1,7)", "merchant": "merchant", "category": "category"}
 
 
+# One approval must release one bounded request. A negative limit is "no limit"
+# to SQLite and a slice from the end to numpy, so an unchecked integer let an
+# approved call mean "the whole vault" while the prompt showed "limit : -1".
+MAX_SEARCH_LIMIT = 20
+MAX_LEDGER_LIMIT = 500
+MAX_CONTEXT_WINDOW = 5
+
+
+def _bounded(name: str, value: Any, lo: int, hi: int) -> int:
+    """Reject anything but an int in [lo, hi]. Runs before a grant is minted."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an integer between {lo} and {hi}")
+    if not lo <= value <= hi:
+        raise ValueError(f"{name} must be between {lo} and {hi}, got {value}")
+    return value
+
+
 @dataclass
 class Context:
     transport: str = CLI
@@ -158,6 +175,7 @@ def search(
     ctx: Context | None = None,
 ) -> list[dict]:
     ctx = ctx or Context()
+    _bounded("limit", limit, 1, MAX_SEARCH_LIMIT)
     resolved = _resolve_domains(domains)
     lifecycles = documents.visible_lifecycles(
         include_superseded=include_superseded, include_stale=include_stale
@@ -234,6 +252,8 @@ def fetch_context(
     of a single approval, or off none at all.
     """
     ctx = ctx or Context()
+    _bounded("before", before, 0, MAX_CONTEXT_WINDOW)
+    _bounded("after", after, 0, MAX_CONTEXT_WINDOW)
     principal, qhash = _gate(
         ctx,
         "fetch_context",
@@ -269,6 +289,7 @@ def query_ledger(
     **filters: Any,
 ) -> dict:
     ctx = ctx or Context()
+    _bounded("limit", limit, 1, MAX_LEDGER_LIMIT)
     unknown = set(filters) - LEDGER_FILTERS
     if unknown:
         raise ValueError(

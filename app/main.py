@@ -14,8 +14,10 @@ than silently empty.
 from __future__ import annotations
 
 import logging
+from typing import Annotated
 
 from mcp.server.mcpserver import MCPServer
+from pydantic import Field
 
 from app import documents, mcp_auth
 from app.config import settings
@@ -28,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 mcp = MCPServer("rag-docs")
 
+MAX_SEARCH_LIMIT = 20
 # Per side. Every chunk returned is prefilled before the model writes a word.
 MAX_CONTEXT_CHUNKS = 2
 # Qdrant loads this index in about a second; a minute covers a cold host.
@@ -37,7 +40,7 @@ QDRANT_STARTUP_WAIT_SECONDS = 60
 @mcp.tool()
 def search_docs(
     query: str,
-    limit: int = 3,
+    limit: Annotated[int, Field(ge=1, le=MAX_SEARCH_LIMIT)] = 3,
     domains: list[str] | None = None,
     source_id: str | None = None,
     hybrid: bool = True,
@@ -120,7 +123,9 @@ def search_docs(
 
 
 @mcp.tool()
-def fetch_context(doc_id: str, chunk_index: int, before: int = 1, after: int = 1) -> list[dict]:
+def fetch_context(
+    doc_id: str, chunk_index: Annotated[int, Field(ge=0)], before: int = 1, after: int = 1
+) -> list[dict]:
     """Return the chunks either side of a search result, in order.
 
     Use this when a result ends mid-procedure or mid-table: the step that
@@ -141,8 +146,8 @@ def fetch_context(doc_id: str, chunk_index: int, before: int = 1, after: int = 1
     # Capped because the model's instinct is to ask for plenty: an SH-01A
     # question asked for 5 either side, and prefilling those 11 chunks took
     # 85s of a 3.5-minute answer. The detail sat in the adjacent chunk.
-    before = min(before, MAX_CONTEXT_CHUNKS)
-    after = min(after, MAX_CONTEXT_CHUNKS)
+    before = max(0, min(before, MAX_CONTEXT_CHUNKS))
+    after = max(0, min(after, MAX_CONTEXT_CHUNKS))
 
     # The real guarantee is structural: Qdrant holds no vault points, so a
     # vault doc_id finds nothing here whatever this check does. The check is
