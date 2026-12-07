@@ -1347,6 +1347,9 @@ def main(argv: list[str] | None = None) -> int:
     except UnknownDomainError as exc:
         print(str(exc), file=sys.stderr)
         return 1
+    except qdrant_store.QdrantKeyMissing as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     except qdrant_store.TenantScopeError as exc:
         print(f"{exc}\nThe ingestion worker holds a collection-scoped token, not Qdrant's main "
               "key (ADR-037). Admin steps run through the admin profile: make init-collection, "
