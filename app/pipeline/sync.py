@@ -576,8 +576,81 @@ def _run_parse_worker(source: Source, files: list[Path], known: dict, tombstoned
     return payload.get("records") or []
 
 
-def _write_vault_record(vconn, source: Source, record: dict, run_id: str, result: SourceResult) -> None:
-    """Write one parsed record into the encrypted store.
+def _check_vault_record(source: Source, record, expected: set[str]) -> None:
+    """Refuse a record the parse worker had no business returning.
+
+    The worker is the half assumed compromisable, so nothing it says about
+    identity or location is taken as given: the parent recomputes `doc_id`
+    from the path, insists the path is one it handed over, and checks the
+    shape of every vector before a byte is written.
+    """
+    if not isinstance(record, dict):
+        raise ValueError("parse worker record is not an object")
+    rel_uri = record.get("rel_uri")
+    if not isinstance(rel_uri, str) or not rel_uri:
+        raise ValueError("record has no rel_uri")
+    parts = Path(rel_uri).parts
+    if Path(rel_uri).is_absolute() or ".." in parts:
+        raise ValueError(f"record rel_uri {rel_uri!r} is absolute or escapes the source")
+    if rel_uri not in expected:
+        raise ValueError(f"record rel_uri {rel_uri!r} was not one of the files sent to the worker")
+    if record.get("doc_id") != doc_id_for(source.id, rel_uri):
+        raise ValueError(f"record doc_id does not belong to {source.id}:{rel_uri}")
+    want = settings.embed_dim * 4  # float32
+    for chunk in record.get("chunks") or []:
+        try:
+            raw = base64.b64decode(chunk["vector_b64"], validate=True)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"record {rel_uri!r} has an unreadable vector") from exc
+        if len(raw) != want:
+            raise ValueError(
+                f"record {rel_uri!r} has a {len(raw)}-byte vector; expected {want}"
+            )
+
+
+def _write_vault_record(
+    vconn, source: Source, record: dict, run_id: str, result: SourceResult,
+    expected: set[str], tombstoned=(),
+) -> None:
+    """Validate one record from the parse worker, then write it atomically.
+
+    Validation comes first and writes nothing. The writes then run inside a
+    savepoint, so a failure at the ledger or when the original is consumed
+    leaves no half-written document behind.
+    """
+    _check_vault_record(source, record, expected)
+    if record["doc_id"] in tombstoned:
+        # Tombstones are enforced here as well as in the child: the child is
+        # not trusted to have honoured them.
+        result.skipped_retracted += 1
+        return
+    vconn.execute("SAVEPOINT rec")
+    try:
+        _store_vault_record(vconn, source, record, run_id, result)
+    except BaseException:
+        vconn.execute("ROLLBACK TO rec")
+        vconn.execute("RELEASE rec")
+        raise
+    vconn.execute("RELEASE rec")
+
+
+def _write_vault_records(
+    vconn, source: Source, records: list, run_id: str, result: SourceResult,
+    files: list[Path], tombstoned=(),
+) -> None:
+    expected = {str(p.relative_to(source.path)) for p in files}
+    for record in records:
+        try:
+            _write_vault_record(vconn, source, record, run_id, result, expected, tombstoned)
+        except Exception as exc:  # noqa: BLE001 - one bad record must not kill the run
+            name = record.get("rel_uri") if isinstance(record, dict) else None
+            logger.exception("Failed to store %s", name)
+            result.failed += 1
+            result.notes.append(f"{name}: {type(exc).__name__}: {exc}")
+
+
+def _store_vault_record(vconn, source: Source, record: dict, run_id: str, result: SourceResult) -> None:
+    """Write one validated record into the encrypted store.
 
     This half never calls an extractor. Everything it touches arrived as JSON
     from `parse_worker`, so the only parsing here is `json.loads`.
@@ -733,7 +806,15 @@ def reread_receipts(run_id: str, *, uri: str | None = None) -> SourceResult:
                 os.chmod(tmp, 0o700)
                 files = []
                 for doc in docs:
-                    target = Path(tmp) / doc["uri"]
+                    stored = Path(doc["uri"])
+                    root = Path(tmp).resolve()
+                    target = (root / stored)
+                    # The stored uri is data a forged record could once set.
+                    # Decrypted originals exist only inside tmp.
+                    if stored.is_absolute() or ".." in stored.parts or root not in target.resolve().parents:
+                        result.failed += 1
+                        result.notes.append(f"{doc['uri']}: refused: not a path inside the source")
+                        continue
                     target.parent.mkdir(parents=True, exist_ok=True)
                     fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                     with os.fdopen(fd, "wb") as out:
@@ -742,17 +823,17 @@ def reread_receipts(run_id: str, *, uri: str | None = None) -> SourceResult:
                     # keep the original's, not the moment it was decrypted.
                     if doc["mtime"]:
                         os.utime(target, (doc["mtime"], doc["mtime"]))
-                    files.append(target)
+                    files.append(Path(tmp) / stored)
                 result.docs_seen += len(files)
+                if not files:
+                    continue
 
                 source = Source(id=source_id, type=LOCAL, domain=domain, path=Path(tmp))
-                for record in _run_parse_worker(source, files, known={}, tombstoned=()):
-                    try:
-                        _write_vault_record(vconn, source, record, run_id, result)
-                    except Exception as exc:  # noqa: BLE001 - one bad record must not kill the run
-                        logger.exception("Failed to store %s", record.get("rel_uri"))
-                        result.failed += 1
-                        result.notes.append(f"{record.get('rel_uri')}: {type(exc).__name__}: {exc}")
+                records = _run_parse_worker(source, files, known={}, tombstoned=())
+                _write_vault_records(
+                    vconn, source, records, run_id, result, files,
+                    vault_store.tombstones(vconn, source_id),
+                )
                 vconn.commit()
     finally:
         vconn.close()
@@ -768,13 +849,8 @@ def _ingest_vault_source(
             "SELECT doc_id, content_hash FROM documents WHERE source_id=?", (source.id,)
         )
     }
-    for record in _run_parse_worker(source, files, known, tombstoned):
-        try:
-            _write_vault_record(vconn, source, record, run_id, result)
-        except Exception as exc:  # noqa: BLE001 - one bad record must not kill the run
-            logger.exception("Failed to store %s", record.get("rel_uri"))
-            result.failed += 1
-            result.notes.append(f"{record.get('rel_uri')}: {type(exc).__name__}: {exc}")
+    records = _run_parse_worker(source, files, known, tombstoned)
+    _write_vault_records(vconn, source, records, run_id, result, files, tombstoned)
 
 
 # --------------------------------------------------------------------------
