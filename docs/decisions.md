@@ -1250,3 +1250,62 @@ but a local name.
 **Revisit if:** tenants number in the dozens (per-collection overhead starts
 to matter, and Qdrant's tiered multitenancy becomes the better trade), or a
 tenant needs isolation from the operator.
+
+## ADR-036: The key holder is non-dumpable, and ingestion never reaches its own data
+
+**Chosen:** four changes to the parse-worker split (ADR-019's keyless child),
+and two to source enumeration.
+
+- `KeyAgent.unlock` calls `prctl(PR_SET_DUMPABLE, 0)` before deriving the key,
+  and refuses to continue on Linux if the call fails.
+- `sync._run_parse_worker` passes the child an allowlisted environment:
+  every `Settings` field except the secrets, plus system variables.
+- `ingest._run` syncs open-tier sources first and prompts for the passphrase
+  only when it reaches the first vault source. It locks the agent when the
+  run ends.
+- The worker image leaves `/app` root-owned.
+- `enumerate_files` prunes every configured data directory by
+  `(st_dev, st_ino)`, and skips symlinks, file and directory alike.
+
+**Why:** run-1 of the security audit (2026-12-06) confirmed two findings
+that each defeated a documented control.
+
+1. *The split held only an address space apart.* The child is the same uid
+   in the same container, the host has `ptrace_scope=0`, and nothing set the
+   parent non-dumpable. In the real worker image under Docker's default
+   seccomp, a child read a marker from `/proc/<ppid>/mem`; a sandbox run
+   recovered the `PRAGMA key` hex and decrypted a dummy vault. The child also
+   inherited `env_file: .env`, Qdrant main key included. And the key was
+   unlocked for the whole run, while open-tier PDFs were transcribed with
+   Pillow in that same process.
+2. *`dev-notes` walked into the vault.* It mounts all of `~/Dev` at `/docs`,
+   and `~/Dev/RAG/data` is in it. Markdown in a vault inbox, or in a
+   `restore-*` tree the backup script writes there, would have been embedded
+   open-tier by an unattended run. None had been yet. A symlink in a cloned
+   repository reaches the same place, or `.env`, because the link's own name
+   is what the filters see.
+
+**Identity, not path,** for the data directories: the worker knows the data
+root as `/data` and meets it again as `/docs/RAG/data`. Verified on the real
+mounts: both report the same device and inode. A path exclude in
+`sources.yaml` would depend on the checkout being called `RAG`.
+
+**Open tier first, passphrase second.** The alternative, vault first and
+lock before the open tier, leaves the key's hex in unwiped Python strings
+(`crypto.connect` builds the `PRAGMA` from it) while untrusted PDFs are
+parsed in the same heap. The cost is that the prompt arrives after the
+open-tier work rather than before it, with the sync lock held while it
+waits.
+
+**Rejected:**
+
+- *A separate uid or user namespace for the child.* It would also stop the
+  child reading files the uid can, `.env` through `/docs` among them. But it
+  needs root or a setuid helper inside a container that deliberately has
+  neither. Non-dumpable closes the memory path, which is what reaches the
+  vault; the file path reaches secrets that are not the vault key.
+- *Wiping the hex string after each connect.* CPython strings are immutable
+  and may be copied by the allocator; there is nothing reliable to wipe.
+
+**Revisit if:** the worker gains `CAP_SYS_PTRACE` or runs privileged (that
+undoes non-dumpable), or an open-tier extractor that needs the vault appears.

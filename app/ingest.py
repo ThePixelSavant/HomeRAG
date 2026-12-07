@@ -286,20 +286,33 @@ def _unlock_for_vault_sources(sources: list[Source]) -> None:
 
 
 def _run(sources: list[Source], *, force: bool, dry_run: bool) -> int:
-    if not dry_run:
-        _unlock_for_vault_sources(sources)
-
     run_id = state.new_run_id()
     qdrant_store.init_collection()
+
+    # Open-tier sources first, and the vault unlocked only after them. Open-tier
+    # extraction runs in this process -- pdftotext output, Pillow for page
+    # transcription -- so a parser exploit there would run inside the key
+    # holder if the key were already in memory. Vault sources parse in the
+    # keyless child and need the key only to write. The cost is that the
+    # passphrase prompt comes after the open-tier work rather than before it.
+    ordered = [s for s in sources if not s.is_vault] + [s for s in sources if s.is_vault]
 
     with sync.sync_lock():
         with state.writer() as conn:
             state.start_run(conn, run_id, [s.id for s in sources])
 
         results = []
-        for source in sources:
-            logger.info("Syncing %s (%s -> %s)", source.id, source.domain, source.tier.value)
-            results.append(sync.sync_source(source, run_id, force=force, dry_run=dry_run))
+        prompted = False
+        try:
+            for source in ordered:
+                if source.is_vault and not dry_run and not prompted:
+                    # Once per run: a blank answer queues every vault source.
+                    _unlock_for_vault_sources(ordered)
+                    prompted = True
+                logger.info("Syncing %s (%s -> %s)", source.id, source.domain, source.tier.value)
+                results.append(sync.sync_source(source, run_id, force=force, dry_run=dry_run))
+        finally:
+            AGENT.lock()
 
         errors = [r for r in results if r.error]
         with state.writer() as conn:

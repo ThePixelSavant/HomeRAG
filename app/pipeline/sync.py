@@ -140,12 +140,55 @@ def _matches(rel: str, patterns: list[str]) -> bool:
     return False
 
 
+def _protected_dirs() -> set[tuple[int, int]]:
+    """(st_dev, st_ino) of every directory this stack keeps its own data in.
+
+    Compared by identity, not by path, because the same directory is reachable
+    under more than one name: `dev-notes` mounts all of ~/Dev at /docs, so the
+    data root the worker knows as /data is also /docs/RAG/data. A bind mount
+    shows the same inode under both, so the identity catches it wherever the
+    walk meets it and whatever the checkout is called.
+    """
+    paths = [
+        settings.data_root,
+        settings.inbox_path,
+        settings.archive_path,
+        settings.quarantine_path,
+        settings.state_db_path.parent,
+        settings.vault_db_path.parent,
+        settings.vault_blobs_path,
+        settings.backups_path,
+        settings.qdrant_snapshots_path,
+    ]
+    ids = set()
+    for path in paths:
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        ids.add((st.st_dev, st.st_ino))
+    return ids
+
+
 def enumerate_files(source: Source) -> tuple[list[Path], bool]:
     """Walk a source. Returns (files, enumeration_complete).
 
     The flag is load-bearing: the sweep refuses to delete anything unless the
     walk finished cleanly, because an empty result from a broken mount is
     indistinguishable from a source that genuinely lost all its files.
+
+    Two things are never enumerated, because both let a source reach files
+    whose tier was never decided by it:
+
+    - The stack's own data directories, met from outside. A source rooted
+      above them (dev-notes over ~/Dev) would otherwise walk into the vault
+      inboxes and restored backups and embed whatever markdown it found there
+      as open-tier. Inbox sources are rooted *inside* data/inbox and never
+      meet these from below.
+    - Symlinks. Their own name passes the include and dotfile rules while the
+      target can be anything the worker can read: `notes.md -> ../RAG/.env`
+      committed in a cloned repository, or a link into a vault inbox.
+      Directory links are not descended either.
     """
     root = source.path
     if root is None or not root.exists() or not root.is_dir():
@@ -153,23 +196,40 @@ def enumerate_files(source: Source) -> tuple[list[Path], bool]:
 
     include = source.include or (["*.jsonl"] if source.type == TRANSCRIPTS else [])
     exclude = [*DEFAULT_EXCLUDES, *source.exclude]
+    protected = _protected_dirs()
+
+    def _raise(exc: OSError) -> None:
+        raise exc
 
     files = []
     try:
-        for path in sorted(root.rglob("*")):
-            if not path.is_file() or path.name.startswith("."):
-                continue
-            rel = str(path.relative_to(root))
-            if _matches(rel, exclude):
-                continue
-            # An empty include list means "everything not excluded".
-            if include and not _matches(rel, include):
-                continue
-            files.append(path)
+        for dirpath, dirnames, filenames in os.walk(root, onerror=_raise, followlinks=False):
+            current = Path(dirpath)
+            kept = []
+            for name in dirnames:
+                child = current / name
+                st = child.lstat()
+                if (st.st_dev, st.st_ino) in protected:
+                    logger.info("Not descending into %s: it holds this stack's own data", child)
+                    continue
+                kept.append(name)
+            dirnames[:] = kept
+
+            for name in filenames:
+                path = current / name
+                if name.startswith(".") or path.is_symlink() or not path.is_file():
+                    continue
+                rel = str(path.relative_to(root))
+                if _matches(rel, exclude):
+                    continue
+                # An empty include list means "everything not excluded".
+                if include and not _matches(rel, include):
+                    continue
+                files.append(path)
     except OSError as exc:
         logger.warning("Enumeration of %s failed: %s", root, exc)
-        return files, False
-    return files, True
+        return sorted(files), False
+    return sorted(files), True
 
 
 def _chunks_for(doc: extract.RawDoc, prefix: str = "") -> list[chunker.Chunk]:
@@ -443,12 +503,43 @@ def _sync_open_doc(conn, source: Source, path: Path, doc, run_id: str, result: S
 # --------------------------------------------------------------------------
 
 
+# Settings the parse worker must never see. The worker gets env_file .env, so
+# its environment holds the Qdrant main key -- which also signs every tenant's
+# token -- plus the MCP client tokens and the dashboard token. None of them is
+# needed to parse, chunk or embed, and the child is the half assumed hostile.
+_CHILD_SECRET_SETTINGS = frozenset(
+    {"QDRANT_API_KEY", "MCP_CLIENT_TOKENS", "REPORT_TOKEN", "VAULT_JWT_SECRET"}
+)
+_CHILD_SYSTEM_ENV = frozenset({"PATH", "HOME", "LANG", "TZ", "TMPDIR", "USER", "HOSTNAME"})
+_CHILD_SYSTEM_PREFIXES = ("LC_", "PYTHON", "HF_", "OMP_")
+
+
+def _parse_worker_env() -> dict[str, str]:
+    """An allowlist, not a denylist: a secret added to .env later must not
+    reach the child just because nobody remembered to list it here. Every
+    non-secret Settings field passes, so configuration overrides still apply
+    in the child."""
+    from app.config import Settings
+
+    allowed = {name.upper() for name in Settings.model_fields} - _CHILD_SECRET_SETTINGS
+    return {
+        k: v
+        for k, v in os.environ.items()
+        if k in allowed or k in _CHILD_SYSTEM_ENV or k.startswith(_CHILD_SYSTEM_PREFIXES)
+    }
+
+
 def _run_parse_worker(source: Source, files: list[Path], known: dict, tombstoned) -> list[dict]:
     """Extract, chunk and embed in a child process that holds no vault key.
 
     Every parser here reads attacker-influenced bytes, and this process holds
     the key to every document ever stored. Keeping the two apart means a
     parser exploit costs one document rather than the whole vault.
+
+    A separate address space is not enough on its own: the child runs as the
+    same uid, and a same-uid process can read this one's memory through
+    /proc/<pid>/mem. KeyAgent.unlock marks the key holder non-dumpable for
+    that reason, and the child gets an environment without the secrets.
 
     `subprocess` rather than `multiprocessing`: fork would inherit this
     address space, key included. JSON rather than pickle: the child is the
@@ -471,9 +562,7 @@ def _run_parse_worker(source: Source, files: list[Path], known: dict, tombstoned
         input=json.dumps(job),
         capture_output=True,
         text=True,
-        # The key is never in argv or the environment, so an inherited env is
-        # not a leak -- but the child gets no reason to look, either.
-        env={k: v for k, v in os.environ.items()},
+        env=_parse_worker_env(),
     )
     if proc.returncode != 0 or not proc.stdout.strip():
         raise ParseWorkerFailed(

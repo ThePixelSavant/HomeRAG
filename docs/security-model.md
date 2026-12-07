@@ -74,6 +74,28 @@ the parent's address space, key included; `pickle` would let a compromised
 child execute code in the parent on the way back. A test asserts in a fresh
 interpreter that `parse_worker` imports neither `keyagent` nor `crypto`.
 
+A separate address space is not enough by itself. The child runs as the same
+uid in the same container, and same uid can open `/proc/<pid>/mem` — on this
+host (`ptrace_scope=0`) and inside the real worker image under Docker's
+default seccomp, a child read a marker out of its parent's memory. Four
+things close that (ADR-036):
+
+- The key holder calls `prctl(PR_SET_DUMPABLE, 0)` before it derives the key,
+  so `/proc/<pid>/mem`, `ptrace` and `process_vm_readv` are refused to
+  anything without `CAP_SYS_PTRACE`, which the container does not have.
+- The child gets an allowlisted environment, without the Qdrant main key, the
+  MCP client tokens or the dashboard token.
+- `make ingest` extracts open-tier sources before it asks for the passphrase,
+  so no in-process extractor ever shares memory with the key.
+- `/app` is root-owned in the image, so the child cannot plant code the parent
+  imports later in the run.
+
+What remains: the child can still read every *file* its uid can. The vault
+key is in no file, so that does not reach the vault. But if `LOCAL_DOCS_PATH`
+covers this checkout (it is `~/Dev` here), `/docs/RAG/.env` is readable, and
+with it the secrets the environment allowlist withholds. Running the child
+under its own uid or user namespace would close that; it is not done yet.
+
 **The worker gets its key from a passphrase typed at the terminal**, not from
 the control socket. `make ingest` prompts when a vault-tier source is in the
 run. A `key` action on the socket would have kept the scheduled cadence

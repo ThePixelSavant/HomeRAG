@@ -270,6 +270,29 @@ shared chunking helper lives at `extract.base.chunks_for` for exactly this
 reason. `make ingest` prompts for the passphrase; it is never read from a
 flag, a file or the environment.
 
+An address-space split is not a boundary on its own: the child is the same uid
+in the same container, and same uid reads `/proc/<ppid>/mem` (verified on the
+real image under Docker's default seccomp, ADR-036). So:
+
+- **`KeyAgent.unlock` makes the process non-dumpable before deriving**
+  (`deny_same_uid_inspection`), and fails closed on Linux if it cannot.
+- **The child's environment is an allowlist** (`sync._parse_worker_env`):
+  non-secret `Settings` fields plus system variables. The worker has
+  `env_file: .env`, so a full copy hands the parser the Qdrant main key.
+- **`ingest._run` runs open-tier sources first and unlocks after them.**
+  Open-tier extractors (Pillow for transcription) run in-process; with the
+  key already resident, a parser exploit there runs inside the key holder.
+- **`/app` is root-owned in the worker image**, so the child cannot rewrite
+  modules the parent imports later. `make test` passes `-p no:cacheprovider`.
+
+**`enumerate_files` never enters the stack's own data directories or follows
+a symlink.** `dev-notes` mounts all of `~/Dev`, which contains `RAG/data`:
+walking it embedded vault-inbox markdown and restored backups as open-tier.
+The data paths are pruned by `(st_dev, st_ino)`, because `/data` and
+`/docs/RAG/data` are one directory under two names. A symlink's name passes
+the include and dotfile rules whatever it points at (`notes.md ->
+../RAG/.env` in a cloned repo), so links are skipped outright.
+
 `fetch_context` runs the same three gates as `search`, and an approval for one
 does not release the other. Otherwise a whole document could be walked out one
 neighbour at a time on the strength of a single approved search. There is

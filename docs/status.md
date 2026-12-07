@@ -135,6 +135,8 @@ from unit tests.
 | An approval is redeemable without guesswork | `PENDING_APPROVAL` echoes `retry_with`; re-sending it unchanged redeems, re-sending it reworded does not. Unit-level against the real service layer — the live MCP round-trip needs the vault unlocked |
 | Vault ingestion writes real documents | 12 transcripts in: 9 indexed, 500 chunks, 3 empty; `vault: unlocked docs=9` |
 | Extraction holds no key | A fresh interpreter importing `parse_worker` pulls in neither `keyagent` nor `crypto` |
+| A same-uid child cannot read the key holder | Child of an unhardened process: `/proc/<ppid>/mem` opens. After `deny_same_uid_inspection`: `mem-denied`, `environ-denied` (ADR-036) |
+| `dev-notes` cannot reach the data root | In the worker container `/data` and `/docs/RAG/data` report the same `(st_dev, st_ino)`, which `enumerate_files` prunes (ADR-036) |
 | `mcp-server` cannot reach the vault | No DNS, and a raw-IP connect to `mcp-vault` times out between bridges |
 | Section chunking improves retrieval | `make eval` before/after on 14 questions: hit@3 71%→79%, hit@1 36%→57%, top-3 size −36%; SH-01A poly-mode answer 8th→2nd (ADR-025) |
 | Contents pages leave the index | `manuals` went from 872 chunks to 641, exactly the 231 contents-page chunks; `make eval` hit@3 80% afterwards |
