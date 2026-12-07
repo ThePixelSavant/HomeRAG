@@ -263,8 +263,9 @@ def init_collection() -> None:
     if is_tenant():
         raise TenantScopeError(
             f"Collection {name!r} does not exist, and this install's Qdrant token is "
-            "scoped to its own collections, which cannot create one (ADR-035). Ask the "
-            f"Qdrant admin to run `rag tenant-create {name}`."
+            "scoped to its own collections, which cannot create one (ADR-035, ADR-037). "
+            "If this machine hosts Qdrant, create it through the admin profile: "
+            f"`make init-collection`. Otherwise ask the Qdrant admin to run `rag tenant-create {name}`."
         )
     create_collection(name)
     logger.info("Created collection %r (dim=%d, dense+sparse)", name, settings.embed_dim)

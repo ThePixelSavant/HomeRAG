@@ -300,3 +300,67 @@ def test_doctor_warns_when_a_key_crosses_a_network_in_clear(monkeypatch, url, wa
     monkeypatch.setattr(settings, "qdrant_api_key", MAIN_KEY)
     labels = [r[1] for r in ingest._qdrant_access_rows()]
     assert ("qdrant transport" in labels) is warned
+
+
+# --------------------------------------------------------------------------
+# The ingestion worker's own token (ADR-037)
+# --------------------------------------------------------------------------
+
+
+def test_the_worker_token_names_only_this_installs_pair_and_expires(qdrant):
+    token, expires = tenants.issue_worker_token(days=30)
+    claims = _decode(token)
+    assert claims["access"] == [{"collection": "docs", "access": "rw"},
+                                {"collection": "docs__meta", "access": "rw"}]
+    assert claims["exp"] == expires and 29 * 86400 < expires - time.time() <= 30 * 86400
+    gen = tenants._row(qdrant, tenants.WORKER_ROW)["generation"]
+    assert claims["value_exists"] == {
+        "collection": tenants.REGISTRY,
+        "matches": [{"key": "tenant", "value": tenants.WORKER_ROW},
+                    {"key": "generation", "value": gen}],
+    }
+    # Qdrant treats it as a scoped token, so the worker cannot create or drop.
+    assert qdrant_store.is_tenant(token)
+
+
+def test_minting_a_worker_token_revokes_the_previous_one(qdrant):
+    old, _ = tenants.issue_worker_token()
+    new, _ = tenants.issue_worker_token()
+    old_gen = _decode(old)["value_exists"]["matches"][1]["value"]
+    assert tenants._row(qdrant, tenants.WORKER_ROW)["generation"] > old_gen
+    assert _decode(new)["value_exists"]["matches"][1]["value"] > old_gen
+    tenants.revoke_worker()
+    assert tenants._row(qdrant, tenants.WORKER_ROW)["generation"] > _decode(new)[
+        "value_exists"]["matches"][1]["value"]
+
+
+def test_the_worker_row_is_not_a_tenant(qdrant):
+    tenants.issue_worker_token()
+    tenants.create("alice")
+    assert [r["tenant"] for r in tenants.list_tenants()] == ["alice"]
+    with pytest.raises(tenants.TenantError):
+        tenants.validate_name(tenants.WORKER_ROW)
+
+
+@pytest.mark.parametrize("days", [0, tenants.MAX_TOKEN_DAYS + 1])
+def test_worker_token_lifetime_is_bounded(qdrant, days):
+    with pytest.raises(tenants.TenantError):
+        tenants.issue_worker_token(days=days)
+
+
+def test_a_worker_cannot_mint_its_own_token(qdrant, monkeypatch):
+    monkeypatch.setattr(settings, "qdrant_api_key", _scoped(("docs", "docs__meta")))
+    with pytest.raises(tenants.TenantError, match="not the server's main key"):
+        tenants.issue_worker_token()
+
+
+def test_a_worker_asked_to_create_a_collection_points_at_the_admin_profile(qdrant, monkeypatch, capsys):
+    monkeypatch.setattr(settings, "qdrant_api_key", _scoped(("docs", "docs__meta")))
+    assert ingest.main(["init-collection"]) == 1
+    err = capsys.readouterr().err
+    assert "make init-collection" in err and "admin profile" in err
+
+
+def test_init_collection_through_the_admin_profile_creates_it(qdrant, capsys):
+    assert ingest.main(["init-collection"]) == 0
+    assert qdrant.collection_exists("docs") and qdrant.collection_exists("docs__meta")

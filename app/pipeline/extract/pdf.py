@@ -84,6 +84,7 @@ from app.pipeline.extract.base import (
     OCR_REQUIRED,
     OK,
     RawDoc,
+    tool_env,
 )
 
 logger = logging.getLogger(__name__)
@@ -157,7 +158,8 @@ class PdfToTextMissing(RuntimeError):
 def _pdfinfo(path: Path) -> tuple[int, str | None]:
     try:
         out = subprocess.run(
-            ["pdfinfo", str(path)], capture_output=True, text=True, timeout=60
+            ["pdfinfo", str(path)], capture_output=True, text=True, timeout=60,
+            env=tool_env(),
         ).stdout
     except FileNotFoundError:
         return 0, None
@@ -175,7 +177,7 @@ def _page_text(path: Path, page: int, mode: str = MODE_RAW) -> str:
         argv.append("-raw")
     argv += ["-enc", "UTF-8", "-f", str(page), "-l", str(page), str(path), "-"]
     try:
-        result = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=120, env=tool_env())
     except FileNotFoundError:
         raise PdfToTextMissing(
             "pdftotext not found. Install poppler-utils (it is in Dockerfile.ingest)."
@@ -238,7 +240,7 @@ def _squash(text: str) -> str:
 def _pdftohtml_xml(path: Path) -> str:
     argv = ["pdftohtml", "-xml", "-i", "-q", "-enc", "UTF-8", "-stdout", str(path)]
     try:
-        result = subprocess.run(argv, capture_output=True, text=True, timeout=300)
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=300, env=tool_env())
     except (FileNotFoundError, subprocess.SubprocessError) as exc:
         logger.warning("pdftohtml unavailable for %s, chunking without headings: %s", path, exc)
         return ""

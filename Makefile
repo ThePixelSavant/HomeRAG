@@ -12,11 +12,16 @@ export
 USER_VARS := FILE URI DOMAIN DOMAINS MOVE SOURCE PAGES CLEAR Q LIMIT SUPERSEDED STALE ARGS \
              JSON NORECORD YES FORCE MATCH ALL OLD NEW AFTER REASON STATE TTL MERCHANT \
              CATEGORY START END GROUP ID TOTAL DATE CODE N KEEP REPO BUNDLE VAULT FROM \
-             NAME READ DAYS ADMIN_PORT
+             NAME READ DAYS REVOKE ADMIN_PORT
 $(foreach v,$(USER_VARS),$(if $(filter undefined,$(origin $(v))),,$(eval override $(v) := $$(value $(v)))))
 
 COMPOSE    = docker compose
 WORKER     = $(COMPOSE) run --rm ingestion-worker
+# The only container that holds Qdrant's main key (ADR-037). It parses nothing.
+# The worker holds a token scoped to this install's own collections, because it
+# opens untrusted PDFs. Anything that creates or drops a collection, or mints a
+# token, goes through here.
+ADMIN      = $(COMPOSE) run --rm qdrant-admin
 # Vault control commands must reach the RUNNING vault server, because that is
 # the process holding the key in memory. A one-shot container would derive a
 # key into its own memory and then exit.
@@ -35,7 +40,7 @@ BACKUP     = scripts/rag-backup
         approve vault-audit ledger ledger-review ledger-resolve receipts-reread admin test \
         backup backup-local backup-offsite backup-offsite-init backup-list backup-verify \
         backup-restore backup-ack tenant-create tenant-token tenant-list tenant-revoke \
-        tenant-delete
+        tenant-delete worker-token init-collection reset-collection
 
 ## --- stack ---------------------------------------------------------------
 
@@ -112,10 +117,26 @@ admin:                  ## Open the read-only dashboard in a browser
 	@[ -n "$$REPORT_TOKEN" ] || echo "REPORT_TOKEN is not set in .env: every page will answer 404"
 	@command -v xdg-open >/dev/null && xdg-open "http://127.0.0.1:$${ADMIN_PORT:-8090}/" >/dev/null 2>&1 || true
 
-# Drops the collection and re-embeds every open-tier document. Required after
-# changing EMBED_MODEL or EMBED_DIM. The vault is NOT touched.
+# Clears the collection and re-embeds every open-tier document, keeping every
+# tombstone and lifecycle flag. The vault is NOT touched. The worker's token
+# cannot change the embedding model: after changing EMBED_MODEL or EMBED_DIM
+# run `make reset-collection` (admin profile), then `make ingest`.
 rebuild-index:
 	$(WORKER) rebuild-index $(if $(YES),--yes)
+
+## --- Qdrant admin (ADR-037) ----------------------------------------------
+##
+## These run in qdrant-admin, the one container with Qdrant's main key. Nothing
+## there opens a document; the worker, which does, holds a scoped token.
+
+worker-token:           ## Mint the worker's Qdrant token -> QDRANT_WORKER_TOKEN in .env  [DAYS=365] [REVOKE=1]
+	@$(ADMIN) worker-token $(if $(DAYS),--days "$$DAYS") $(if $(REVOKE),--revoke)
+
+init-collection:        ## Create the collection if it does not exist (first run)
+	@$(ADMIN) init-collection
+
+reset-collection:       ## Drop and re-create the collection after an EMBED_MODEL/EMBED_DIM change, then: make ingest
+	$(ADMIN) reset-collection $(if $(YES),--yes)
 
 ## --- document lifecycle --------------------------------------------------
 ##
@@ -250,22 +271,22 @@ backup-ack:             ## Accept a reported rollback and re-baseline: make back
 
 tenant-create:          ## Create a tenant's collections: make tenant-create NAME=alice
 	@[ -n "$$NAME" ] || { echo "usage: make tenant-create NAME=<tenant>"; exit 2; }
-	@$(WORKER) tenant-create "$$NAME"
+	@$(ADMIN) tenant-create "$$NAME"
 
 tenant-token:           ## Issue a token: make tenant-token NAME=alice [READ=1] [DAYS=365]
 	@[ -n "$$NAME" ] || { echo "usage: make tenant-token NAME=<tenant> [READ=1] [DAYS=n]"; exit 2; }
-	@$(WORKER) tenant-token "$$NAME" $(if $(READ),--read) $(if $(DAYS),--days "$$DAYS")
+	@$(ADMIN) tenant-token "$$NAME" $(if $(READ),--read) $(if $(DAYS),--days "$$DAYS")
 
 tenant-list:            ## Tenants, their size, and when their tokens were last revoked
-	@$(WORKER) tenant-list $(if $(JSON),--json)
+	@$(ADMIN) tenant-list $(if $(JSON),--json)
 
 tenant-revoke:          ## Kill every token issued to a tenant: make tenant-revoke NAME=alice
 	@[ -n "$$NAME" ] || { echo "usage: make tenant-revoke NAME=<tenant>"; exit 2; }
-	@$(WORKER) tenant-revoke "$$NAME"
+	@$(ADMIN) tenant-revoke "$$NAME"
 
 tenant-delete:          ## Drop a tenant's index and tokens: make tenant-delete NAME=alice [YES=1]
 	@[ -n "$$NAME" ] || { echo "usage: make tenant-delete NAME=<tenant> [YES=1]"; exit 2; }
-	@$(WORKER) tenant-delete "$$NAME" $(if $(YES),--yes)
+	@$(ADMIN) tenant-delete "$$NAME" $(if $(YES),--yes)
 
 ## --- development ---------------------------------------------------------
 

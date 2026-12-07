@@ -12,12 +12,29 @@ uses the vision model either way.
 from __future__ import annotations
 
 import hashlib
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 from app.pipeline import chunker
 from app.pipeline.chunker import TextBlock
+
+_TOOL_ENV_KEYS = ("PATH", "LANG", "LC_ALL", "LC_CTYPE")
+
+
+def tool_env() -> dict[str, str]:
+    """The environment poppler's tools run with: PATH and locale, nothing else.
+
+    They parse untrusted files. A compromised one would otherwise start with
+    every variable of this process, Qdrant credentials included, and could read
+    the rest from its parent's /proc entry (ADR-037). Pass this as `env=` to
+    every subprocess that opens a document.
+    """
+    env = {k: os.environ[k] for k in _TOOL_ENV_KEYS if k in os.environ}
+    env.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
+    return env
+
 
 # Chunking strategies a document can ask for.
 MARKDOWN = "markdown"

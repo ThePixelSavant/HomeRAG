@@ -39,3 +39,11 @@ services:
   ingestion-worker:
     environment:
       QDRANT_URL: ${QDRANT_URL:?set QDRANT_URL in .env to the shared Qdrant}
+      # The tenant's own write token is already a scoped token: it IS the
+      # worker token, so QDRANT_WORKER_TOKEN is not needed here.
+      QDRANT_API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in .env to the write token}
+
+  # No main key on a tenant, so nothing for the admin profile to do here.
+  qdrant-admin:
+    environment:
+      QDRANT_URL: ${QDRANT_URL:?set QDRANT_URL in .env to the shared Qdrant}
