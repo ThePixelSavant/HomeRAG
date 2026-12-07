@@ -135,6 +135,9 @@ rag backup-list                  # bundles, latest outcome per destination, snap
 rag backup-verify [VAULT=1]      # check the newest bundle; VAULT=1 proves it opens
 rag backup-restore FROM=<bundle>|<repo>:<snapshot>   # servers stopped; moves, never deletes
 
+rag worker-token [DAYS=365]      # mint the ingest worker's scoped Qdrant token (admin, ADR-037)
+rag init-collection              # create the collection, first run (admin)
+rag reset-collection             # after an EMBED_MODEL change, then rag ingest (admin)
 rag tenant-create NAME=alice     # share this Qdrant: her own collections (ADR-035)
 rag tenant-token NAME=alice [READ=1] [DAYS=365]   # a token Qdrant confines to them
 rag tenant-list / tenant-revoke NAME= / tenant-delete NAME=

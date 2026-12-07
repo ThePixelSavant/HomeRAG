@@ -686,9 +686,28 @@ with the vectors enforces it rather than letting two embedding spaces mix
 silently. **The vault is not touched.**
 
 Under a tenant token (see below) it cannot drop the collection, so it empties
-it instead. It checks the fingerprint first, so a model the collection cannot
-hold fails before anything is deleted. A model change there needs the
-admin.
+it instead; the ingestion worker's token is scoped the same way (ADR-037). It
+keeps every document row, so tombstones and lifecycle flags survive. It checks
+the fingerprint first, so a model the collection cannot hold fails before
+anything is deleted. After changing `EMBED_MODEL` or `EMBED_DIM`, run
+`rag reset-collection` (below), then `rag ingest`.
+
+### Qdrant admin (ADR-037)
+
+```bash
+rag worker-token [DAYS=365] [REVOKE=1]   # mint the worker's scoped token; REVOKE=1 kills it
+rag init-collection                       # create the collection if missing (first run)
+rag reset-collection [YES=1]              # drop and re-create it after a model change
+```
+
+These run in `qdrant-admin` (compose profile `admin`), the only container that
+holds Qdrant's main key. The ingestion worker, which parses untrusted files,
+holds a token for this install's own collection pair instead. First time:
+`make build`, `make init-collection`, `make worker-token`, put the printed token
+in `.env` as `QDRANT_WORKER_TOKEN`. It expires (365 days by default, up to 730);
+renew with `make worker-token`, which also revokes the previous one.
+`reset-collection` blanks the document hashes and keeps tombstones; nothing is
+parsed there, so `rag ingest` does the re-embedding on the scoped token.
 
 ### Tenants of a shared Qdrant (admin)
 
