@@ -90,10 +90,19 @@ things close that (ADR-036):
 - `/app` is root-owned in the image, so the child cannot plant code the parent
   imports later in the run.
 
+The open-tier worker no longer holds Qdrant's main key either (ADR-037): it
+runs on a token scoped to this install's own collections, with no `env_file`,
+and poppler is started with PATH and locale only. The main key lives in the
+`qdrant-admin` container, which opens no documents. The parent also treats
+the child's records as untrusted: it recomputes `doc_id`, requires the path
+to be one it sent, honours tombstones, checks vector length, and writes each
+record in a savepoint.
+
 What remains: the child can still read every *file* its uid can. The vault
 key is in no file, so that does not reach the vault. But if `LOCAL_DOCS_PATH`
 covers this checkout (it is `~/Dev` here), `/docs/RAG/.env` is readable, and
-with it the secrets the environment allowlist withholds. Running the child
+with it the secrets the environment allowlist withholds (the Qdrant main key is
+not among them: it is in `.env` only for `qdrant-admin`). Running the child
 under its own uid or user namespace would close that; it is not done yet.
 
 **The worker gets its key from a passphrase typed at the terminal**, not from

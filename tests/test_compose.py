@@ -31,7 +31,9 @@ VAULT_ONLY = {
     "VAULT_REDEEM_TTL_SECONDS",
 }
 # Services that get an explicit list, never a whole env file.
-ALLOWLISTED = {"mcp-server", "rag-admin"}
+ALLOWLISTED = {"mcp-server", "rag-admin", "ingestion-worker", "qdrant-admin"}
+# Of those, the ones that hold a read-only key (the others write).
+READERS = {"mcp-server", "rag-admin"}
 
 
 @pytest.fixture(scope="module")
@@ -101,11 +103,38 @@ def test_qdrant_keys_are_required(services):
         assert ":?" in qdrant[var], var
 
 
-@pytest.mark.parametrize("name", sorted(ALLOWLISTED))
+@pytest.mark.parametrize("name", sorted(READERS))
 def test_readers_get_the_read_only_qdrant_key(services, name):
     assert services[name]["environment"]["QDRANT_API_KEY"].startswith(
         "${QDRANT_READ_ONLY_API_KEY:?"
     )
+
+
+def test_the_worker_that_parses_untrusted_files_never_holds_the_main_key(services):
+    """ADR-037. QDRANT_API_KEY is Qdrant's global admin key and the HS256 key
+    that signs every tenant token; the worker opens third-party PDFs."""
+    worker = services["ingestion-worker"]
+    assert not _env_files(worker)
+    key = worker["environment"]["QDRANT_API_KEY"]
+    assert key.startswith("${QDRANT_WORKER_TOKEN:?"), key
+    assert "${QDRANT_API_KEY" not in key
+    # Nor any other secret it has no use for.
+    secrets = {"QDRANT_READ_ONLY_API_KEY", "MCP_CLIENT_TOKENS", "REPORT_TOKEN"} | VAULT_ONLY
+    assert not _env_keys(worker) & secrets
+
+
+def test_the_main_key_lives_in_an_admin_profile_that_parses_nothing(services):
+    admin = services["qdrant-admin"]
+    assert admin["profiles"] == ["admin"]
+    assert admin["environment"]["QDRANT_API_KEY"].startswith("${QDRANT_API_KEY:?")
+    assert not _env_files(admin)
+    # Documents are not mounted: nothing here can open one.
+    mounts = " ".join(admin.get("volumes", []))
+    assert "/docs" not in mounts and "/transcripts" not in mounts
+    # And nothing else may take the main key.
+    holders = [n for n, svc in services.items()
+               if "${QDRANT_API_KEY" in str((svc.get("environment") or {}).get("QDRANT_API_KEY", ""))]
+    assert holders == ["qdrant-admin"]
 
 
 def test_mcp_server_gets_its_client_tokens(services):

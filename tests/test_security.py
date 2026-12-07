@@ -214,6 +214,51 @@ def test_ledger_rejects_unknown_group_by(unlocked):
         service.query_ledger(group_by="1; DROP TABLE ledger", ctx=service.Context())
 
 
+# --- bounded requests (audit: unbounded-negative-limit) --------------------
+
+
+@pytest.mark.parametrize("limit", [-1, 0, 10**6, True, "5"])
+def test_search_limit_out_of_range_is_rejected_before_a_grant_exists(unlocked, token, limit):
+    grants.REGISTRY.clear()
+    with pytest.raises(ValueError, match="limit"):
+        service.search("anything", limit=limit, ctx=mcp_ctx(token()))
+    assert grants.REGISTRY.pending() == []
+
+
+@pytest.mark.parametrize("limit", [-1, 0, 10**6])
+def test_query_ledger_limit_out_of_range_is_rejected(unlocked, token, limit):
+    grants.REGISTRY.clear()
+    with pytest.raises(ValueError, match="limit"):
+        service.query_ledger(limit=limit, ctx=mcp_ctx(token()))
+    assert grants.REGISTRY.pending() == []
+
+
+@pytest.mark.parametrize("kw", [{"before": -1}, {"after": -1}, {"before": 99}, {"after": 99}])
+def test_fetch_context_window_out_of_range_is_rejected(unlocked, token, kw):
+    grants.REGISTRY.clear()
+    with pytest.raises(ValueError):
+        service.fetch_context("d", 0, ctx=mcp_ctx(token()), **kw)
+    assert grants.REGISTRY.pending() == []
+
+
+def test_in_range_limits_still_reach_the_gate(unlocked, token):
+    grants.REGISTRY.clear()
+    with pytest.raises(grants.PendingApproval):
+        service.search("x", limit=service.MAX_SEARCH_LIMIT, ctx=mcp_ctx(token()))
+
+
+def test_vault_tool_schema_bounds_limits():
+    import asyncio
+
+    from app import vault_server
+
+    tools = {t.name: t.input_schema["properties"] for t in asyncio.run(vault_server.mcp.list_tools())}
+    assert (tools["search_vault"]["limit"]["minimum"], tools["search_vault"]["limit"]["maximum"]) == (1, 20)
+    assert tools["query_ledger"]["limit"]["maximum"] == 500
+    assert tools["fetch_context"]["before"]["maximum"] == 5
+    assert tools["fetch_context"]["chunk_index"]["minimum"] == 0
+
+
 # --- encryption at rest ----------------------------------------------------
 
 

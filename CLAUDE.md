@@ -49,6 +49,7 @@ make receipts-reread [URI=...]   # re-read filed receipts from their encrypted o
 make admin                 # read-only dashboard, 127.0.0.1:8090 (ADR-031)
 make backup / backup-list / backup-verify / backup-restore   # ADR-032; restic on the host
 make tenant-create / tenant-token / tenant-list / tenant-revoke / tenant-delete   # ADR-035, admin only
+make worker-token / init-collection / reset-collection   # ADR-037, admin only (qdrant-admin)
 make test                  # pytest inside the worker image
 ```
 
@@ -261,6 +262,14 @@ identity → per-request approval bound to `(subject, chat_id,
 query_hash)`, single-use. CLI skips only gate 3. **Claude Code gets no
 exemption** — it is a model.
 
+**The parent trusts nothing in a parse-worker record** (ADR-037): `_check_vault_record`
+requires `rel_uri` to be a file it sent (relative, no `..`), `doc_id ==
+doc_id_for(source.id, rel_uri)` and every vector `embed_dim * 4` bytes;
+tombstones are honoured in the parent; each record is written in a `SAVEPOINT`.
+`reread_receipts` keeps decrypted originals inside its 0700 directory and does
+not rename them (the child derives `doc_id` from the path). Vault `limit`s and
+context windows are bounded in `service.py` before `_gate` (20 / 500 / 5).
+
 **Vault extraction must never run in a process holding the key.**
 `app/pipeline/parse_worker.py` parses, redacts, chunks and embeds with no key;
 `sync.py` holds the key and writes. Do not import `sync` from `parse_worker`
@@ -382,6 +391,11 @@ before the MCP app sees anything.
   is still tool scoping there.
 - Changing the variable needs `docker compose up -d mcp-server`; a restart
   does not re-read `.env`.
+- **The worker never holds the main key** (ADR-037). `ingestion-worker` has no
+  `env_file` and `QDRANT_API_KEY: ${QDRANT_WORKER_TOKEN:?}`, a token for this
+  install's collection pair from `make worker-token`. The main key is in
+  `qdrant-admin` (profile `admin`, no document mounts) only. poppler subprocesses
+  get `tool_env()`: PATH and locale.
 - **Qdrant keys are required** (`${VAR:?}`): unkeyed, anything on `llm-net`
   reads the index around the gate. Readers get the read-only key, so
   `mcp-server` calls `check_collection()`, never `init_collection()`.
@@ -395,6 +409,10 @@ ADR-035: [app/tenants.py](app/tenants.py), `rag tenant-*`. Qdrant runs with
 `JWT_RBAC`; each tenant's token names only `<name>` and `<name>__meta`, and
 Qdrant refuses the rest. The boundary is Qdrant's check, not ours.
 
+- **The worker is a tenant of its own install** (ADR-037): `issue_worker_token`,
+  registry row `__worker__`. Re-issuing rotates. Admin commands (`tenant-*`,
+  `worker-token`, `init-collection`, `reset-collection`) run through the
+  Makefile's `$(ADMIN)`, never `$(WORKER)`; `TenantScopeError` names them.
 - **Only the main key mints.** Tokens signed with the read-only key are
   rejected (verified), so readers holding it cannot mint. Admin commands
   refuse to run under a token.
@@ -458,6 +476,22 @@ worker; [scripts/rag-backup](scripts/rag-backup) runs restic on the host.
   where `timeout` cannot reach.
 - **Restore moves, never deletes** (`data/pre-restore-<stamp>/`), and fills an
   inbox only if it is empty.
+
+### Makefile values are literals
+
+User values (`URI`, `FILE`, `Q`, `MERCHANT`, ...) are frozen after `-include .env`
+by `override VAR := $(value VAR)` (`USER_VARS`) and used in recipes **only as
+`"$$VAR"`**. Never write `"$(VAR)"`: a backtick or quote in a file name or a
+receipt's merchant runs as shell, and `$(shell ...)` runs in make itself --
+the global `export` re-expands recursive variables, so quoting alone is not
+enough. `$(if $(VAR),--flag "$$VAR")` is fine: the condition's value is
+dropped. A new user variable goes in `USER_VARS`; `tests/test_makefile_injection.py`
+enforces both halves.
+
+### Rebuilding the index
+
+`rebuild-index` blanks hashes with `mark_for_reembed`; it never deletes
+`documents` rows, which are the only home of tombstones and lifecycle flags.
 
 ## Gotchas that have already bitten
 

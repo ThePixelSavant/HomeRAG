@@ -119,6 +119,12 @@ _DATE_FORMATS = (
 _CARD_RE = re.compile(r"\d[\d -]{8,}\d")
 
 
+# Larger than any receipt, and well inside SQLite's 64-bit integers: a model
+# (or a forged reading) naming 10**30 dollars must not reach an INSERT, where
+# it raises OverflowError after other rows were already written.
+MAX_ABS_CENTS = 10**13
+
+
 def parse_amount(value) -> int | None:
     """A printed amount as integer cents, or None if it cannot be read.
 
@@ -149,6 +155,8 @@ def parse_amount(value) -> int | None:
     try:
         cents = int((Decimal(text) * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
     except InvalidOperation:
+        return None
+    if cents > MAX_ABS_CENTS:
         return None
     return -cents if negative else cents
 

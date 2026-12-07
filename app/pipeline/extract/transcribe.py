@@ -39,6 +39,7 @@ from PIL import Image, ImageStat
 
 from app.config import settings
 from app.pipeline import vlm
+from app.pipeline.extract.base import tool_env
 
 logger = logging.getLogger(__name__)
 
@@ -203,7 +204,7 @@ def render_page(path: Path, page: int) -> Image.Image:
         subprocess.run(
             ["pdftoppm", "-jpeg", "-scale-to", str(settings.transcribe_image_max_px),
              "-f", str(page), "-l", str(page), "-singlefile", str(path), f"{tmp}/page"],
-            capture_output=True, timeout=300, check=True,
+            capture_output=True, timeout=300, check=True, env=tool_env(),
         )
         with Image.open(f"{tmp}/page.jpg") as image:
             return image.convert("RGB")

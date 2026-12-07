@@ -46,6 +46,9 @@ NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{1,47}$")
 ACCESS = {"read": "r", "write": "rw"}
 DEFAULT_TOKEN_DAYS = 365
 MAX_TOKEN_DAYS = 730
+# The registry row behind the ingestion worker's own token (ADR-037). Not a
+# valid tenant name (it starts with an underscore), so it cannot collide.
+WORKER_ROW = "__worker__"
 # Registry row ids derive from this. Changing it orphans every row.
 _ROW_NAMESPACE = uuid.UUID("6c1f8b1e-3b0a-4f43-9a55-0b8e3f2a7d11")
 
@@ -175,6 +178,58 @@ def issue_token(name: str, *, access: str = "write", days: int = DEFAULT_TOKEN_D
     return jwt.encode(claims, settings.qdrant_api_key, algorithm="HS256"), expires
 
 
+def _worker_claims(generation: int, days: int) -> dict:
+    now = int(time.time())
+    return {
+        "sub": WORKER_ROW,
+        "iat": now,
+        "exp": now + days * 86400,
+        "access": [
+            {"collection": c, "access": ACCESS["write"]}
+            for c in (settings.collection_name, qdrant_store.meta_collection())
+        ],
+        "value_exists": {
+            "collection": REGISTRY,
+            "matches": [
+                {"key": "tenant", "value": WORKER_ROW},
+                {"key": "generation", "value": generation},
+            ],
+        },
+    }
+
+
+def issue_worker_token(*, days: int = DEFAULT_TOKEN_DAYS) -> tuple[str, int]:
+    """A read-write token for THIS install's own collection pair (ADR-037).
+
+    The ingestion worker parses untrusted PDFs, so it must not hold the main
+    key, which is global admin and signs every tenant's token. It gets this
+    instead: the same scope a tenant's write token has, revocable the same way.
+
+    Issuing writes a new generation, which kills every worker token issued
+    before it: renewing is also rotating. Returns (token, expires_at).
+    """
+    if not 1 <= days <= MAX_TOKEN_DAYS:
+        raise TenantError(f"days must be 1-{MAX_TOKEN_DAYS}")
+    client = _admin_client()
+    _ensure_registry(client)
+    previous = _row(client, WORKER_ROW)
+    generation = _new_generation(previous["generation"] if previous else None)
+    _write_row(client, WORKER_ROW, generation, previous["created_at"] if previous else _now())
+    claims = _worker_claims(generation, days)
+    return jwt.encode(claims, settings.qdrant_api_key, algorithm="HS256"), claims["exp"]
+
+
+def revoke_worker() -> None:
+    """Kill every worker token issued so far, without issuing a new one."""
+    client = _admin_client()
+    _ensure_registry(client)
+    previous = _row(client, WORKER_ROW)
+    _write_row(
+        client, WORKER_ROW, _new_generation(previous["generation"] if previous else None),
+        previous["created_at"] if previous else _now(),
+    )
+
+
 def revoke(name: str) -> None:
     """Invalidate every token issued to `name` so far. New ones can be issued after.
 
@@ -203,6 +258,8 @@ def list_tenants() -> list[dict]:
     out = []
     for row in sorted(rows, key=lambda r: r["tenant"]):
         name = row["tenant"]
+        if name == WORKER_ROW:
+            continue
         exists = client.collection_exists(name)
         out.append(
             {

@@ -137,6 +137,11 @@ from unit tests.
 | Extraction holds no key | A fresh interpreter importing `parse_worker` pulls in neither `keyagent` nor `crypto` |
 | A same-uid child cannot read the key holder | Child of an unhardened process: `/proc/<ppid>/mem` opens. After `deny_same_uid_inspection`: `mem-denied`, `environ-denied` (ADR-036) |
 | `dev-notes` cannot reach the data root | In the worker container `/data` and `/docs/RAG/data` report the same `(st_dev, st_ino)`, which `enumerate_files` prunes (ADR-036) |
+| `rebuild-index` keeps tombstones | `test_rebuild_index_keeps_tombstones_and_lifecycle`: retracted and superseded rows survive, hashes blanked (ADR-037) |
+| One approval is one bounded request | `test_security.py`: `limit` -1, 0, 10**6, True and `before`/`after` out of range raise before a grant exists; the served schemas carry the bounds (ADR-037) |
+| The parent refuses forged parse-worker records | `test_vault_ingest.py`: foreign `doc_id`, absolute and `..` and unsent `rel_uri`, tombstoned `doc_id`, 12-byte vector all refused; a ledger failure leaves no document, chunk or ledger row; `receipts-reread` with a hostile stored uri writes nothing outside its directory (ADR-037) |
+| Make takes user values literally | `test_makefile_injection.py`: 16 targets and `add` run with backtick, quote, `$(shell)`, `$$(...)` payloads; nothing runs and the argument arrives intact; fails against the old Makefile (ADR-037) |
+| The worker holds no admin key | `test_compose.py`: no `env_file`, `QDRANT_API_KEY` is `${QDRANT_WORKER_TOKEN:?`, `qdrant-admin` is profile `admin` and the only holder of the main key; `test_tenants.py`: worker token claims (collection pair, `value_exists`, `exp`); `test_extract_env.py`: poppler gets no secrets (ADR-037). Not yet exercised against a live Qdrant 1.20: owner go-live below |
 | `mcp-server` cannot reach the vault | No DNS, and a raw-IP connect to `mcp-vault` times out between bridges |
 | Section chunking improves retrieval | `make eval` before/after on 14 questions: hit@3 71%→79%, hit@1 36%→57%, top-3 size −36%; SH-01A poly-mode answer 8th→2nd (ADR-025) |
 | Contents pages leave the index | `manuals` went from 872 chunks to 641, exactly the 231 contents-page chunks; `make eval` hit@3 80% afterwards |

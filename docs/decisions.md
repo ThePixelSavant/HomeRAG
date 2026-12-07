@@ -1309,3 +1309,88 @@ waits.
 
 **Revisit if:** the worker gains `CAP_SYS_PTRACE` or runs privileged (that
 undoes non-dumpable), or an open-tier extractor that needs the vault appears.
+
+
+## ADR-037: Records from the parser are checked, limits are bounded, and the worker holds no admin key
+
+**Chosen:** five fixes from the remaining medium findings of security audit
+run-1 (2026-12-06), one commit each.
+
+- **`rebuild-index` keeps every row.** It calls `state.mark_for_reembed`
+  instead of deleting open-tier `documents` rows, as `reindex` and
+  `backup-restore` already did.
+- **One approval releases one bounded request.** `service.search` takes
+  `limit` 1..20, `query_ledger` 1..500, `fetch_context` `before`/`after`
+  0..5. They are checked before `_gate` mints a grant, so a bad value never
+  reaches an approval prompt. The tool schemas carry the same bounds, and the
+  open-tier `search_docs` and `fetch_context` clamp likewise.
+- **The key-holding parent validates what the parse worker returns.** A
+  record is refused unless its `rel_uri` is one of the files sent, relative
+  and free of `..`, its `doc_id` equals `doc_id_for(source.id, rel_uri)`, and
+  every vector is `embed_dim * 4` bytes. Tombstones are enforced in the parent
+  as well as the child. Each record is written inside a `SAVEPOINT`, so a
+  failure at the ledger or when the original is consumed leaves nothing.
+  `reread_receipts` refuses a stored uri that is absolute, has `..`, or
+  resolves outside its private directory. `parse_amount` returns None above
+  `MAX_ABS_CENTS`, so an absurd amount cannot raise `OverflowError` mid-record.
+- **The Makefile treats user values as literals.** Every variable a user
+  types is frozen after `-include .env` with `override VAR := $(value VAR)`,
+  and recipes read it only as a quoted shell variable (`"$$URI"`).
+- **The ingestion worker holds a scoped token, not the main key.** The main
+  key is Qdrant's global admin key and the HS256 key for every tenant token.
+  `make worker-token` mints a read-write token for this install's collection
+  and its `__meta`, with `exp` and a `value_exists` claim on a reserved
+  `__worker__` row of `rag_tenants`. The worker has no `env_file`; it lists
+  its variables. Admin commands (`tenant-*`, `worker-token`,
+  `init-collection`, `reset-collection`) run in `qdrant-admin`, profile
+  `admin`, which mounts no documents. poppler and `pdftoppm` start with
+  PATH and locale only.
+
+**Why:** each was confirmed with a reproduction.
+
+1. `rebuild-index` deleted tombstones: retracted files still on disk were
+   re-embedded as active, and superseded ones became current.
+2. `limit=-1` is no limit to SQLite and a slice from the end to numpy. One
+   approved `search_vault` released nearly the whole vault while the prompt
+   read `limit : -1`.
+3. The parent wrote whatever identity the child sent: a forged `doc_id`
+   overwrote another source's document, a retracted receipt gained ledger
+   rows, a 12-byte vector broke every later search, and a forged uri made
+   `receipts-reread` write a decrypted original outside its 0700 directory.
+4. A backtick, a closing quote or `$(shell ...)` in a file name, URI or
+   merchant string ran on the host in 18 targets. Quoting alone is not enough:
+   the global `export` makes make expand every command-line variable again
+   when it builds a recipe's environment, so the freeze is what closes it.
+5. A compromised poppler or Pillow in the worker could read the main key from
+   its environment, then read, overwrite or delete every tenant's collection
+   and mint tokens that revocation cannot kill.
+
+**Re-issuing rotates.** `worker-token` writes a new generation, so the
+previous worker token stops working. Renewing and revoking are one command;
+`REVOKE=1` kills the token without minting another.
+
+**The admin profile never parses.** `reset-collection` drops and re-creates the
+collection for the configured model and blanks the document hashes
+(tombstones kept); the worker, on its scoped token, then re-embeds. Doing the
+rebuild inside `qdrant-admin` would have put the main key back in the process
+that opens PDFs.
+
+**Rejected:**
+
+- *Keeping the main key in the worker and only scrubbing its subprocesses'
+  environment.* The parser and the worker are one process for open-tier
+  sources, and `/proc/<ppid>/environ` is readable at the same uid. Kept as
+  defence in depth, not as the fix.
+- *Rewriting `doc_id` in the parent from the record.* The parent derives it
+  from the path it handed the child; a mismatch means the child lied, so the
+  record is refused rather than repaired.
+- *Renaming a re-read file to `<doc_id><suffix>`.* The child derives `doc_id`
+  from the relative path, so a rename would create duplicate documents.
+- *Only quoting `"$(VAR)"` in recipes.* Fixes backticks and quotes but not
+  `$(shell ...)`, which make runs itself.
+- *`extends` for `qdrant-admin`.* It would inherit the worker's mounts; a
+  YAML anchor shares only the environment.
+
+**Revisit if:** the worker needs to create collections (it should not), a
+second install shares this Qdrant as admin, or the ledger gains a field
+that `parse_amount` should bound separately.

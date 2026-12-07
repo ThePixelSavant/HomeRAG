@@ -265,3 +265,166 @@ def test_empty_document_is_not_a_failure(unlocked, tmp_path, monkeypatch):
     assert result.docs_indexed == 1
     assert result.docs_empty == 1
     assert result.failed == 0, f"empty document counted as failed: {result.notes}"
+
+
+# --- the parent does not trust the parse worker's records -------------------
+#
+# The child parses attacker-influenced bytes and is assumed compromisable; the
+# parent holds the key. Each test lets the real child run, then edits what it
+# "returned", which is exactly what a compromised child could send.
+
+
+def _tamper(monkeypatch, mutate):
+    real = sync._run_parse_worker
+
+    def fake(*args, **kwargs):
+        return mutate(real(*args, **kwargs))
+
+    monkeypatch.setattr(sync, "_run_parse_worker", fake)
+
+
+def _count(table):
+    conn = AGENT.connect()
+    try:
+        return conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+    finally:
+        conn.close()
+
+
+def test_record_naming_another_sources_doc_id_is_refused(vault_source, tmp_path, monkeypatch):
+    assert _sync(vault_source).docs_indexed == 1
+    conn = AGENT.connect()
+    victim = conn.execute("SELECT * FROM documents").fetchone()
+    conn.close()
+
+    other_dir = tmp_path / "other"
+    other_dir.mkdir()
+    (other_dir / "other.md").write_text("# Other\n\nATTACKER TEXT about something else.\n")
+    other = Source(id="s-other", type=LOCAL, domain="receipts", path=other_dir)
+
+    def forge(records):
+        return [{**r, "doc_id": victim["doc_id"]} for r in records]
+
+    _tamper(monkeypatch, forge)
+    result = _sync(other, run_id="run-2")
+
+    assert result.failed == 1 and result.docs_indexed == 0
+    conn = AGENT.connect()
+    try:
+        row = conn.execute("SELECT * FROM documents WHERE doc_id=?", (victim["doc_id"],)).fetchone()
+        assert (row["source_id"], row["title"], row["uri"]) == (
+            victim["source_id"], victim["title"], victim["uri"])
+        assert "ATTACKER" not in " ".join(r["text"] for r in conn.execute("SELECT text FROM chunks"))
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("bad", ["/abs/path.md", "../escape.md", "not-sent.md"])
+def test_record_with_an_unsent_or_escaping_path_is_refused(vault_source, monkeypatch, bad):
+    _tamper(monkeypatch, lambda records: [{**r, "rel_uri": bad} for r in records])
+    result = _sync(vault_source)
+    assert result.failed == 1 and result.docs_indexed == 0
+    assert _count("documents") == 0 and _count("chunks") == 0
+
+
+def test_record_for_a_tombstoned_document_writes_nothing(vault_source, monkeypatch):
+    saved = []
+
+    def capture(records):
+        saved.extend(records)
+        return records
+
+    _tamper(monkeypatch, capture)
+    assert _sync(vault_source, run_id="run-1").docs_indexed == 1
+    conn = AGENT.connect()
+    doc_id = conn.execute("SELECT doc_id FROM documents").fetchone()[0]
+    vault_store.retract(conn, doc_id, "wrong")
+    conn.commit()
+    conn.close()
+
+    receipt = {"merchant": "Plumber", "total": "99.99", "date": "2026-01-03"}
+    # What a compromised child would send back for the retracted document.
+    _tamper(monkeypatch, lambda records: [{**saved[0], "receipt": receipt}])
+    result = _sync(vault_source, run_id="run-2")
+
+    assert result.skipped_retracted == 1 and result.docs_indexed == 0
+    assert _count("chunks") == 0 and _count("ledger") == 0
+    conn = AGENT.connect()
+    try:
+        assert conn.execute("SELECT lifecycle FROM documents").fetchone()[0] == "retracted"
+    finally:
+        conn.close()
+
+
+def test_record_with_a_short_vector_is_refused(vault_source, monkeypatch):
+    import base64
+
+    def shrink(records):
+        for r in records:
+            for chunk in r.get("chunks") or []:
+                chunk["vector_b64"] = base64.b64encode(b"x" * 12).decode()
+        return records
+
+    _tamper(monkeypatch, shrink)
+    result = _sync(vault_source)
+    assert result.failed == 1 and result.docs_indexed == 0
+    assert _count("documents") == 0 and _count("chunks") == 0
+
+
+def test_a_failure_at_the_ledger_leaves_no_partial_record(vault_source, monkeypatch):
+    def with_receipt(records):
+        return [{**r, "receipt": {"merchant": "X", "total": "1.00"}} for r in records]
+
+    def boom(*args, **kwargs):
+        raise OverflowError("Python int too large to convert to SQLite INTEGER")
+
+    _tamper(monkeypatch, with_receipt)
+    monkeypatch.setattr(sync, "_write_ledger", boom)
+    result = _sync(vault_source)
+
+    assert result.failed == 1 and result.docs_indexed == 0
+    assert _count("documents") == 0 and _count("chunks") == 0 and _count("ledger") == 0
+
+
+def test_absurd_amounts_are_not_read_as_cents():
+    from app import receipts
+
+    assert receipts.parse_amount("9" * 30) is None
+    assert receipts.parse_amount("12.49") == 1249
+
+
+@pytest.mark.parametrize("hostile", ["../escape-reread.jpg", "ABSOLUTE"])
+def test_reread_never_writes_outside_its_private_directory(vault_source, tmp_path, monkeypatch, hostile):
+    import tempfile
+    from pathlib import Path
+
+    from app.vault import blobs as vault_blobs
+
+    shm = Path("/dev/shm")
+    parent = shm if shm.is_dir() else Path(tempfile.gettempdir())
+    outside = tmp_path / "abs-escape.jpg"
+    uri = str(outside) if hostile == "ABSOLUTE" else hostile
+    escaped = outside if hostile == "ABSOLUTE" else parent / "escape-reread.jpg"
+    escaped.unlink(missing_ok=True)
+
+    original = tmp_path / "orig.jpg"
+    original.write_bytes(b"decrypted original")
+    conn = AGENT.connect()
+    vault_store.upsert_document(
+        conn, doc_id="victim", source_id="s-vault", domain="receipts", uri=uri, title="t",
+        content_hash="h", chunk_count=0, extractor="vlm", status="indexed",
+    )
+    vault_blobs.store(conn, AGENT.key(), "victim", original)
+    conn.commit()
+    conn.close()
+
+    def must_not_run(*args, **kwargs):
+        raise AssertionError("the hostile document must not reach the parse worker")
+
+    monkeypatch.setattr(sync, "_run_parse_worker", must_not_run)
+    try:
+        result = sync.reread_receipts("run-r")
+        assert result.failed == 1
+        assert not escaped.exists(), "a decrypted original was written outside tmp"
+    finally:
+        escaped.unlink(missing_ok=True)

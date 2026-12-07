@@ -847,14 +847,18 @@ def cmd_rebuild_index(args) -> int:
         try:
             qdrant_store.verify_fingerprint()
         except qdrant_store.FingerprintMismatch as exc:
-            print(f"{exc}\nA tenant cannot change the embedding model itself: the Qdrant "
-                  "admin must delete and re-create the tenant first.", file=sys.stderr)
+            print(f"{exc}\nA scoped token cannot change the embedding model itself. On the "
+                  "machine that hosts Qdrant, run `make reset-collection` (admin profile), then "
+                  "`make ingest`. A tenant needs the Qdrant admin to delete and re-create the "
+                  "tenant first.", file=sys.stderr)
             return 1
         qdrant_store.clear_collection()
     else:
         qdrant_store.drop_collection()
     with state.writer() as conn:
-        conn.execute("DELETE FROM documents WHERE tier=?", (Tier.OPEN.value,))
+        # Blank the hashes, never delete rows: a row is the only home of a
+        # tombstone and of every lifecycle flag.
+        state.mark_for_reembed(conn)
     qdrant_store.init_collection()
     return _run([s for s in all_sources() if not s.is_vault], force=True, dry_run=False)
 
@@ -1079,6 +1083,60 @@ def cmd_tenant_delete(args) -> int:
     return 0
 
 
+def cmd_worker_token(args) -> int:
+    """Mint (or revoke) the ingestion worker's scoped token. Admin profile only."""
+    from datetime import datetime, timezone
+
+    from app import tenants
+
+    if args.revoke:
+        _tenant_call(tenants.revoke_worker)
+        print("Every worker token issued before now is dead. Mint a new one with `make worker-token`.",
+              file=sys.stderr)
+        return 0
+    token, expires = _tenant_call(tenants.issue_worker_token, days=args.days)
+    when = datetime.fromtimestamp(expires, timezone.utc).date().isoformat()
+    print(f"worker token for {settings.collection_name}, expires {when}. Put it in .env as "
+          "QDRANT_WORKER_TOKEN. Any earlier worker token is now revoked. Renew with "
+          "`make worker-token` before it expires.", file=sys.stderr)
+    print(token)
+    return 0
+
+
+def cmd_init_collection(args) -> int:
+    """Create this install's collection if it is missing. Needs the main key."""
+    qdrant_store.init_collection()
+    print(f"Collection {settings.collection_name!r} is ready.")
+    return 0
+
+
+def cmd_reset_collection(args) -> int:
+    """Drop and re-create the collection for the configured embedding model.
+
+    The step after changing EMBED_MODEL or EMBED_DIM, which a scoped token
+    cannot do. It touches only Qdrant and the document hashes: nothing is
+    parsed here, so the main key stays out of the process that opens PDFs.
+    `make ingest` then re-embeds everything.
+    """
+    if qdrant_store.is_tenant():
+        raise qdrant_store.TenantScopeError(
+            "reset-collection needs the main key; this install holds a scoped token."
+        )
+    if not args.yes:
+        print("This drops the Qdrant collection and re-creates it empty for the configured model.")
+        print("Run `make ingest` afterwards to re-embed every open-tier document.")
+        if input("Type 'reset' to continue: ").strip() != "reset":
+            print("aborted")
+            return 1
+    qdrant_store.drop_collection()
+    qdrant_store.init_collection()
+    with state.writer() as conn:
+        marked = state.mark_for_reembed(conn)
+    print(f"Collection re-created ({settings.embed_model}, {settings.embed_dim}d). "
+          f"{marked} open-tier document(s) will re-embed on the next `make ingest`.")
+    return 0
+
+
 def cmd_warm_cache(args) -> int:
     embedder.warm_cache()
     return 0
@@ -1261,6 +1319,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--yes", action="store_true")
     p.set_defaults(func=cmd_tenant_delete)
 
+    p = sub.add_parser("worker-token", help="mint the ingestion worker's scoped Qdrant token (admin)")
+    p.add_argument("--days", type=int, default=365, help="lifetime in days (1-730)")
+    p.add_argument("--revoke", action="store_true", help="kill every worker token without minting one")
+    p.set_defaults(func=cmd_worker_token)
+
+    sub.add_parser("init-collection", help="create the collection if missing (admin)").set_defaults(
+        func=cmd_init_collection)
+
+    p = sub.add_parser("reset-collection", help="drop and re-create the collection after a model change (admin)")
+    p.add_argument("--yes", action="store_true")
+    p.set_defaults(func=cmd_reset_collection)
+
     # Vault commands live in app/vaultctl.py: they run inside the vault
     # container, which deliberately lacks this module's qdrant dependency.
 
@@ -1276,6 +1346,11 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     except UnknownDomainError as exc:
         print(str(exc), file=sys.stderr)
+        return 1
+    except qdrant_store.TenantScopeError as exc:
+        print(f"{exc}\nThe ingestion worker holds a collection-scoped token, not Qdrant's main "
+              "key (ADR-037). Admin steps run through the admin profile: make init-collection, "
+              "make reset-collection, make worker-token, make tenant-*.", file=sys.stderr)
         return 1
 
 
