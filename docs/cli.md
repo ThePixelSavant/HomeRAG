@@ -519,6 +519,10 @@ is older than its limit (2 days local, 3 off-machine, or the repo's
 `RAG_BACKUP_MAX_AGE_DAYS`) or was never taken, and a **failure** when an
 off-machine repo has lost snapshots (see `rag backup`).
 
+The last line names the clients `mcp-server` will answer, read inside that
+container because no other one holds `MCP_CLIENT_TOKENS`. It warns when the
+setting is empty or the server is not running.
+
 It names the Qdrant key this install holds: a plain key, or a tenant token
 with its collections and expiry (a warning 14 days out, a failure once
 expired). It also warns when a key goes over plain http to anything but a

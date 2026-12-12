@@ -1003,8 +1003,9 @@ token. `MCP_CLIENT_TOKENS` in `.env` names each client and its token
 gate in front of the SDK's Starlette app, checks every path (an unknown route
 is a 401, not a 404), and compares against every token in constant time.
 Unset means nobody gets in; a malformed entry (no name, under 32 characters,
-a name or token used twice) stops the server at startup. `rag doctor` parses
-the same variable and reports the clients it names.
+a name or token used twice) stops the server at startup. `rag doctor` asks the
+running `mcp-server` which clients it names; the worker, where the rest of
+doctor runs, is not given the tokens (ADR-037).
 
 **Why:** the open tier was protected only by binding to `127.0.0.1`. That
 keeps the LAN out, but every process on the host, every container on

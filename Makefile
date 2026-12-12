@@ -63,7 +63,10 @@ logs:
 ## --- open tier -----------------------------------------------------------
 
 doctor:                 ## Preflight: reachability, paths, fingerprint, backlogs
-	$(WORKER) doctor
+	@rc=0; $(WORKER) doctor || rc=1; \
+	$(COMPOSE) exec -T mcp-server python -m app.mcp_auth 2>/dev/null \
+		|| echo "[ warn ] mcp clients                not checked: mcp-server is not running. 'make up' starts it; if it keeps restarting, 'docker compose logs mcp-server' says why"; \
+	exit $$rc
 
 warm-cache:             ## Download and load the embedding models
 	$(WORKER) warm-cache
