@@ -202,12 +202,14 @@ not set up yet. Details in
 Filing is declarative, but misfiling happens. Before any open-tier document is
 embedded its text is scanned for Luhn-valid card numbers, SSN/IBAN/account
 shapes, key and token prefixes, and co-occurring financial vocabulary. A hit
-means **quarantine, not index** — the file moves to `data/quarantine/` and
-nothing is embedded until you decide:
+means **quarantine, not index** — nothing is embedded until you decide. A file
+from the inbox moves to `data/quarantine/`; a file in a source indexed where it
+lies, such as `dev-notes`, stays put and is only recorded:
 
 ```bash
 rag review-quarantine
-rag add data/quarantine/statement.pdf financial
+rag add data/quarantine/statement.pdf financial    # an inbox file that was misfiled
+rag retract some-repo/SKILL.md "false positive"    # a file held where it is
 ```
 
 Card numbers are Luhn-checked so ordinary order numbers don't flood the queue

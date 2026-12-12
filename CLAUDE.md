@@ -34,6 +34,12 @@ Consequences you must preserve when changing [app/pipeline/sync.py](app/pipeline
 - Sensitive data never touches Qdrant. Encrypting a payload while leaving its
   vector searchable protects the wrong half.
 
+**Only an inbox file is moved to quarantine** (ADR-041). Any other source is a
+working tree mounted `:ro`: a flagged file there is recorded where it lies
+(`quarantine.path == origin_path`, one open record per file). The record closes
+when the file is clean, gone, excluded or retracted; an exit that skips
+`release_in_place` leaves `make doctor` warning about nothing.
+
 ## Commands
 
 ```bash
@@ -550,7 +556,7 @@ Everything under `data/` as bind mounts, so the stack is one rsync-able tree
 
 ```
 data/inbox/<domain>/   the drop folder; directory name IS the domain
-data/quarantine/       held back by the sensitivity scan
+data/quarantine/       inbox files held back by the sensitivity scan
 data/state/rag.db      SQLite (rollback journal): runs, sources, documents, quarantine
 data/vault/vault.db    SQLCipher: rows, chunk text, vectors, ledger, audit
 data/vault/blobs/      AES-256-GCM originals

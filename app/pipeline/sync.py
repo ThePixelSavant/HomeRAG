@@ -308,6 +308,26 @@ def _apply_review_dates(conn, result: SourceResult) -> None:
 
 
 def _quarantine(conn, source: Source, path: Path, result: SourceResult, scan) -> None:
+    """Hold a flagged file back. Only an inbox file is moved (ADR-041).
+
+    The inbox is this stack's own drop folder. Any other source is somebody's
+    working tree, indexed where it lies and mounted read-only: moving a file
+    out of it would break a repository, and on the read-only mount the move
+    copied the file, failed to delete it, and raised before anything was
+    recorded.
+    """
+    rules = ",".join(f.rule for f in scan.findings)
+    if source.type != INBOX:
+        if state.hold_in_place(
+            conn, path=str(path), domain=source.domain, rules=rules, reason=scan.reason()
+        ):
+            result.quarantined += 1
+            logger.warning("Holding back %s from %s: %s", path, source.id, scan.reason())
+        else:
+            # Already waiting for review: the same file every run is not news.
+            result.docs_skipped += 1
+        return
+
     settings.quarantine_path.mkdir(parents=True, exist_ok=True)
     target = settings.quarantine_path / path.name
     if target.exists():
@@ -318,7 +338,7 @@ def _quarantine(conn, source: Source, path: Path, result: SourceResult, scan) ->
         path=str(target),
         origin_path=str(path),
         domain=source.domain,
-        rules=",".join(f.rule for f in scan.findings),
+        rules=rules,
         reason=scan.reason(),
     )
     result.quarantined += 1
@@ -406,6 +426,7 @@ def _sync_open_doc(conn, source: Source, path: Path, doc, run_id: str, result: S
             size_bytes=doc.size_bytes, last_seen_run=run_id,
         )
         return
+    state.release_in_place(conn, str(path), "no longer flagged")
 
     previous = state.get_document(conn, doc_id)
     if previous and previous["content_hash"] == content_hash and previous["status"] == state.INDEXED:
@@ -1029,6 +1050,7 @@ def sync_source(source: Source, run_id: str, *, force: bool = False, dry_run: bo
                 rel_uri = str(path.relative_to(source.path))
                 if doc_id_for(source.id, rel_uri) in tombstoned:
                     result.skipped_retracted += 1
+                    state.release_in_place(conn, str(path), "retracted")
                     continue
 
                 doc_id = doc_id_for(source.id, rel_uri)
@@ -1061,6 +1083,7 @@ def sync_source(source: Source, run_id: str, *, force: bool = False, dry_run: bo
                     continue
                 if doc.status == EMPTY or not doc.usable:
                     result.docs_empty += 1
+                    state.release_in_place(conn, str(path), "nothing left to index")
                     continue
                 if doc.status != OK:
                     result.failed += 1
@@ -1081,6 +1104,13 @@ def sync_source(source: Source, run_id: str, *, force: bool = False, dry_run: bo
 
             # Disappearance sweep, guarded.
             if not source.is_vault:
+                # Files held where they lay, and since deleted or excluded.
+                # Safe to conclude: an incomplete walk returned above.
+                present = {str(p) for p in files}
+                for row in state.held_in_place(conn):
+                    held = Path(row["path"])
+                    if held.is_relative_to(source.path) and row["path"] not in present:
+                        state.release_in_place(conn, row["path"], "no longer in the source")
                 try:
                     result.chunks_deleted = qdrant_store.sweep_source(
                         source.id, run_id, enumeration_complete=complete, force=force

@@ -691,12 +691,26 @@ rag review-quarantine
 ```
 
 Documents the sensitivity scan held back before embedding. A hit means
-quarantine, **not index** — the file moves to `data/quarantine/` and nothing is
-embedded until you decide:
+quarantine, **not index** — nothing is embedded until you decide. The listing
+prints the command for each file:
 
-```bash
-rag add data/quarantine/statement.pdf financial
-```
+- **From the inbox:** the file has moved to `data/quarantine/`. File it under
+  the right domain:
+
+  ```bash
+  rag add data/quarantine/statement.pdf financial
+  ```
+
+- **From a source indexed where it lies** (`dev-notes`): nothing was moved or
+  copied. Edit the file, exclude it in `sources.yaml`, or tell the index to
+  leave it out for good:
+
+  ```bash
+  rag retract some-repo/SKILL.md "false positive, not my notes"
+  ```
+
+  The next ingest closes the entry. To index a false positive as it stands, the
+  rule itself has to change; there is no override.
 
 ### `rag rebuild-index`
 
