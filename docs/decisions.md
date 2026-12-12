@@ -1542,8 +1542,9 @@ lies: `quarantine.path` equals `origin_path`, nothing is copied, and its
 record closes itself when the file is clean, deleted, excluded or retracted.
 
 `dev-notes` mounts `~/Dev` read-only. On 2026-12-12 it met a cloned repository's
-`SKILL.md` containing "account", "balance" and "statement". The move copied the
-file, could not delete the original, and raised before recording anything. The
+`SKILL.md` containing all three words of the `bank_statement` rule (not listed
+here: spelled out, they got this file held back too). The move copied the file,
+could not delete the original, and raised before recording anything. The flagged
 file never reached the embedder, but the run reported a failure,
 `review-quarantine` listed nothing, and every later run would have failed on it.
 

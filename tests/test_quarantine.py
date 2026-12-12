@@ -204,3 +204,25 @@ def test_review_quarantine_says_how_to_settle_each_kind(repo, stack, monkeypatch
     out = capsys.readouterr().out
     assert "rag retract 'skills/a b.md' \"<reason>\"" in out
     assert "rag add data/quarantine/march.md <vault-domain>" in out
+
+
+def test_this_repositorys_own_docs_are_not_held_back():
+    """`dev-notes` indexes them, and the scan cannot tell a doc that names a
+    rule's trigger words from a document that rule is for. ADR-041 listed all
+    three words of one rule, which took decisions.md out of the index.
+
+    If this fails, reword the doc: do not loosen the rule.
+    """
+    from pathlib import Path
+
+    from app.pipeline import classify
+
+    root = Path(__file__).resolve().parent.parent
+    docs = sorted((root / "docs").glob("**/*.md"))
+    if not docs:
+        pytest.skip("docs/ is not in the image")
+    flagged = {
+        str(path.relative_to(root)): classify.scan(path.read_text()).reason()
+        for path in [*root.glob("*.md"), *docs]
+    }
+    assert {name: why for name, why in flagged.items() if why} == {}
