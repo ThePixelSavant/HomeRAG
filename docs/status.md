@@ -204,9 +204,9 @@ Ordered by how likely they are to bite.
 
 Nothing is blocking the system any more. What remains is optional.
 
-1. **Set the RAG preset** ("Qwen3-Local-RAG" in Open WebUI) per
-   [ADR-029](decisions.md#adr-029-qwen3-vl-reads-receipts-coder-next-answers-chats):
-   base model `qwen3-coder-next`; built-in tools, web search, image generation,
+1. **Use the Qwen4-Local-RAG preset** in Open WebUI for RAG chats
+   ([ADR-042](decisions.md#adr-042-qwen4-answers-rag-chats)). Any new RAG preset
+   needs base model `qwen4`; built-in tools, web search, image generation,
    code interpreter, terminal and memory OFF; system prompt starting
    `Today is {{CURRENT_DATE}}.`
 2. **Re-ingest vault sources by hand as they change.** `claude-sessions` has a

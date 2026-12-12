@@ -754,7 +754,7 @@ process that parses untrusted receipts.
 
 ## ADR-029: Qwen3-VL reads receipts; Coder-Next answers chats
 
-*Vision half superseded by [ADR-039](#adr-039-qwen4-replaces-qwen3-vl-as-the-vision-model): `qwen4` reads receipts. Coder-Next still answers chats.*
+*Vision half superseded by [ADR-039](#adr-039-qwen4-replaces-qwen3-vl-as-the-vision-model): `qwen4` reads receipts. Chat half superseded by [ADR-042](#adr-042-qwen4-answers-rag-chats): `qwen4` answers them too. The advice on built-in tools and the date still holds.*
 
 **Chosen:** llama-server's router serves both models. `qwen3-vl` reads
 receipts at ingest. RAG chats run on `qwen3-coder-next`, with Open WebUI's
@@ -1447,6 +1447,8 @@ WebUI release starts copying request headers to tool servers.
 
 ## ADR-039: Qwen4 replaces Qwen3-VL as the vision model
 
+*The eval mentioned below has been run: RAG chats moved to `qwen4` too ([ADR-042](#adr-042-qwen4-answers-rag-chats)).*
+
 **Chosen:** `settings.vision_model` is `qwen4` (Qwen4-35B-A3B Q4_K_M plus its
 Q8_0 `mmproj`) for receipts and PDF page transcription, and `qwen3-vl` leaves
 llama-server's router. Every field of the receipt schema is required, nullable
@@ -1571,3 +1573,47 @@ today.
 
 **Revisit if:** a `local` source holds PDFs, or false positives become common
 enough that people wave them through.
+
+## ADR-042: Qwen4 answers RAG chats
+
+**Chosen:** RAG chats run on `qwen4`, in Open WebUI's Qwen4-Local-RAG preset.
+Supersedes the chat half of ADR-029. Coder-Next stays loaded for coding, and its
+Qwen3-Local-RAG preset stays as the fallback. Nothing in this repository selects
+the chat model; the preset does.
+
+Measured on 2026-12-12 with `~/Dev/LLM/docs/rag-chat-eval.md`, twelve questions
+three times each per model, against the live index and a simulated vault:
+
+| | Coder-Next | Qwen4 |
+|---|---|---|
+| Passed, of 36 | 21 | 28 |
+| Document answers given without searching, of 27 | 8 | 0 |
+| Median time per reply | 14 s | 21 s |
+
+The middle row decides it. A wrong answer with a citation can be checked; an
+answer that never looked cannot, and it reads the same. Coder-Next did it with
+the system prompt telling it to search first. It did it again in Open WebUI,
+where Qwen4 then gave the right ledger total from the real vault.
+
+Coder-Next was the better of the two on the ledger (9 of 9 against 5). Three of
+Qwen4's four misses came from two faults on this side, which ADR-040 fixed. On a
+rerun, both models passed those two questions in 8 runs of 8.
+
+Neither of ADR-029's objections to Qwen3-VL applies. Qwen4's first step is as
+short as Coder-Next's (about 2.5k tokens), and generation held at about 15
+tokens/s past 8k of context.
+
+**Rejected:**
+
+- *Keeping Coder-Next and strengthening the prompt.* The prompt already says to
+  search before answering, and was added for this same failure.
+- *Coder-Next for the ledger, Qwen4 for documents.* The owner would have to
+  choose the preset before knowing where the answer is.
+
+**Cost:** a typical reply takes 21 s instead of 14. One model now serves chats,
+receipts and page transcription, on two slots, so a long transcription run can
+slow a chat. And Qwen4 dropped a button press from one procedure in two runs of
+three, so a sequence of steps should be read off the cited page.
+
+**Revisit if:** the eval is rerun with a different result, or a chat model
+appears that passes the procedure questions.
