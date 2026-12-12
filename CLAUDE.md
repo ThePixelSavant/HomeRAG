@@ -507,6 +507,14 @@ enforces both halves.
 `rebuild-index` blanks hashes with `mark_for_reembed`; it never deletes
 `documents` rows, which are the only home of tombstones and lifecycle flags.
 
+### Updates wait one week after release
+
+Pin the newest release that is at least 7 days old: images (Qdrant, base
+images) and Python packages in `requirements.*.txt` and `pyproject.toml`. Go
+sooner only for a fix to a **published high or critical** advisory; "security
+fixes, update promptly" in release notes is not one. Same rule as `~/Dev/LLM`
+(its ADR-009).
+
 ## Gotchas that have already bitten
 
 | Thing | Why |
