@@ -265,7 +265,8 @@ Three gates on every model-initiated read:
 2. **Verified identity** — Open WebUI mints a signed HS256 assertion per tool
    call; the vault checks the signature, issuer, expiry, email and role. The
    plaintext `X-OpenWebUI-User-*` headers carry no weight, because anything that
-   can reach the port could set them.
+   can reach the port could set them. A verified call that did not come from a
+   chat gets `CHAT_REQUIRED`.
 3. **Per-request approval** — bound to `(subject, chat_id, query)`,
    single-use. The first call returns a code, not data:
 

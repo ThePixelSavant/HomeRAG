@@ -114,6 +114,80 @@ def test_empty_allowlist_denies_everyone(unlocked, token, monkeypatch):
         service.search("receipts", ctx=mcp_ctx(token()))
 
 
+# --- gate 2: the call comes from a chat (ADR-038) ---------------------------
+
+GATED_CALLS = [
+    ("search_vault", lambda ctx: service.search("receipts", ctx=ctx)),
+    ("fetch_context", lambda ctx: service.fetch_context("d1", 0, ctx=ctx)),
+    ("query_ledger", lambda ctx: service.query_ledger(ctx=ctx)),
+]
+
+
+@pytest.mark.parametrize("chat", ["", "   ", "\t\n"])
+@pytest.mark.parametrize("tool,call", GATED_CALLS, ids=[c[0] for c in GATED_CALLS])
+def test_a_verified_caller_without_a_chat_is_refused(unlocked, token, tool, call, chat):
+    """Open WebUI 0.14's /api/v1/mcp/{server_id} relays a signed-in user's call
+    with a valid assertion and no chat id. No approval request may come of it."""
+    grants.REGISTRY.clear()
+    with pytest.raises(service.ChatRequired):
+        call(mcp_ctx(token(), chat=chat))
+    assert grants.REGISTRY.pending() == []
+
+
+def test_identity_is_checked_before_the_chat(unlocked):
+    """Pins the order: the audit row for a missing chat must name a principal."""
+    ctx = service.Context(transport=service.MCP, headers={})
+    with pytest.raises(identity.IdentityError):
+        service.search("receipts", ctx=ctx)
+
+
+def test_the_chatless_denial_is_audited_with_its_principal(unlocked, token):
+    from app.vault import audit
+
+    with pytest.raises(service.ChatRequired):
+        service.search("receipts", ctx=mcp_ctx(token(), chat=""))
+    conn = AGENT.connect()
+    try:
+        row = dict(audit.tail(conn, limit=1)[0])
+    finally:
+        conn.close()
+    assert row["decision"] == audit.DENIED
+    assert row["tool"] == "search_vault"
+    assert "owner@example.com" in row["principal"]
+    assert row["reason"].startswith("no chat id")
+
+
+class _HTTPContext:
+    """What a tool needs of the MCP context: the request's headers."""
+
+    def __init__(self, headers):
+        self.headers = headers
+
+
+@pytest.mark.parametrize(
+    "tool,args",
+    [
+        ("search_vault", {"query": "receipts"}),
+        ("fetch_context", {"doc_id": "d1", "chunk_index": 0}),
+        ("query_ledger", {}),
+    ],
+)
+def test_every_gated_tool_replies_chat_required(unlocked, token, tool, args):
+    """A distinct code, from each tool. query_ledger has no PermissionError
+    handler, so without its own clause the denial would escape as a crash."""
+    import app.vault_server as vault_server
+
+    grants.REGISTRY.clear()
+    call = getattr(vault_server, tool)
+    jwt = {"X-OpenWebUI-User-Jwt": token()}
+    reply = call(**args, ctx=_HTTPContext(jwt))
+    assert reply["error"] == "CHAT_REQUIRED"
+    assert "Open WebUI chat" in reply["detail"]
+
+    reply = call(**args, ctx=_HTTPContext(jwt | {"X-OpenWebUI-Chat-Id": "c1"}))
+    assert reply["error"] == "PENDING_APPROVAL"
+
+
 # --- gate 3: per-request approval -----------------------------------------
 
 

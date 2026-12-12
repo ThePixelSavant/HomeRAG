@@ -72,6 +72,7 @@ Legend: **done** = built, tested and exercised against real data ·
 | Unix-socket control channel | done | Never HTTP |
 | Gate 1 — sealed | done | 6 tests; checked first, so a sealed vault reveals nothing about gates 2-3 |
 | Gate 2 — signed identity | done | 5 tests, plus 7 cases driven over real MCP against the running server |
+| Gate 2 — the call comes from a chat | done | 14 tests. Not yet driven against Open WebUI 0.14's `/api/v1/mcp` ([ADR-038](decisions.md#adr-038-the-vault-answers-only-calls-that-carry-a-chat-id)) |
 | Gate 3 — per-request approval | done | 10 tests. Bound to `(subject, chat_id, query_hash)`; two clocks, see [ADR-021](decisions.md#adr-021-two-clocks-on-a-grant-not-one) |
 | Vault-tier ingestion | done | Parses in a keyless child process ([ADR-019](decisions.md#adr-019-vault-extraction-runs-in-a-process-that-holds-no-key)); 13 tests |
 | Brute-force vector search | done | Sub-millisecond at this scale |

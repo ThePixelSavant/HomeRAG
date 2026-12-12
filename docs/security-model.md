@@ -29,6 +29,7 @@ Defended against:
 | Sensitive text recovered from a vector | Sensitive data never gets a Qdrant vector at all |
 | A misfiled sensitive document reaching the open tier | Pre-embedding sensitivity scan → quarantine |
 | Forged `X-OpenWebUI-User-*` headers | Identity comes from a signed HS256 assertion, not plaintext headers |
+| Open WebUI's own MCP endpoint (`/api/v1/mcp/{server_id}`, 0.14+) relaying a signed-in user's call from outside any chat | `_gate` refuses a verified call with no chat id, before an approval request exists ([ADR-038](decisions.md#adr-038-the-vault-answers-only-calls-that-carry-a-chat-id)) |
 | An approval replayed for a second query | Grants are single-use and bound to `(subject, chat_id, query_hash)` |
 | A model walking a document out one chunk at a time | `fetch_context` is gated separately from `search` |
 | A malicious PDF or transcript exploiting a parser to reach the key | Vault extraction runs in a child process that holds no key; only the parent writes |
@@ -374,10 +375,24 @@ Identity comes from Open WebUI's **signed HS256 assertion**
 The plaintext `X-OpenWebUI-User-Email` / `-Name` / `-Role` headers are **not**
 identity. Anything that can reach port 8001 can set them.
 
-`chat_id` comes from a plaintext header and is used only to bind an approval
-to one conversation; `message_id` is recorded for the audit log and the
-approval prompt but is not matched on. A forged value can make an approval
-harder to obtain, never easier.
+`chat_id` comes from a plaintext header. It binds an approval to one
+conversation, and a call without one is refused; `message_id` is recorded for
+the audit log and the approval prompt but is not matched on. A forged value
+can make an approval harder to obtain, never easier.
+
+**A verified call must also carry a chat id**
+([ADR-038](decisions.md#adr-038-the-vault-answers-only-calls-that-carry-a-chat-id)),
+or it gets `CHAT_REQUIRED` and an audit row naming the principal. Open WebUI
+0.14's `/api/v1/mcp/{server_id}` relays tool calls for any signed-in session
+with a valid assertion and no chat. The check relies on the header being
+*absent* there, not on it being trusted when present: Open WebUI builds the
+outgoing headers on that route, its caller cannot add one, and nothing else on
+`vault-net` can reach the vault. Custom headers on the `rag_vault` connection
+would undo that reasoning, so recheck it before adding any.
+
+`/api/v1/mcp` with a `turn` parameter is not blocked. It replays a live chat
+turn with that chat's real id, so it needs a chat that already has the vault
+tools, and it still needs gate 3.
 
 With `VAULT_JWT_SECRET` unset, no caller's identity can be verified and every
 model-initiated vault call is denied. `make doctor` warns about this; it is the
