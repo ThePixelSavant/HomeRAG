@@ -3,8 +3,9 @@
 Every model-initiated read of vault data passes all three:
 
   1. the vault is unlocked      -- else there is no key and no plaintext
-  2. the caller's identity verifies against Open WebUI's signed assertion
-  3. a human approved THIS request, bound to its message id, single use
+  2. the caller's identity verifies against Open WebUI's signed assertion,
+     and the call came from a chat (it carries a chat id, ADR-038)
+  3. a human approved THIS request, bound to its chat, single use
 
 The CLI path (a human typing at a terminal) skips only gate 3, because a human
 is already in the loop. Claude Code gets no exemption: it is a model, so it
@@ -53,6 +54,10 @@ def _bounded(name: str, value: Any, lo: int, hi: int) -> int:
     if not lo <= value <= hi:
         raise ValueError(f"{name} must be between {lo} and {hi}, got {value}")
     return value
+
+
+class ChatRequired(PermissionError):
+    """A verified caller, but the call carries no chat id (ADR-038)."""
 
 
 @dataclass
@@ -135,6 +140,29 @@ def _gate(ctx: Context, tool: str, arguments: dict) -> tuple[str, str]:
             reason=f"identity: {exc}",
         )
         raise
+
+    # Still gate 2: the call must come from a chat. Open WebUI's own MCP
+    # endpoint (/api/v1/mcp/{server_id}, 0.14+) relays a signed-in user's call
+    # with a valid assertion and no chat id. The header is unsigned, so its
+    # presence proves nothing; what this relies on is that Open WebUI builds the
+    # outgoing headers on that route, and its caller cannot add one (ADR-038).
+    # After identity, so the audit row names who used the side route.
+    if not ctx.chat_id.strip():
+        audit.record_safe(
+            _conn,
+            tool=tool,
+            decision=audit.DENIED,
+            transport=ctx.transport,
+            principal=str(principal),
+            chat_id=ctx.chat_id,
+            message_id=ctx.message_id,
+            query_hash=qhash,
+            reason="no chat id: not called from an Open WebUI chat",
+        )
+        raise ChatRequired(
+            "The vault answers only inside an Open WebUI chat, and this call carried no "
+            "chat id. Retrying will not help; ask from a chat that has the vault tools."
+        )
 
     # Gate 3: a human approved this exact request.
     try:

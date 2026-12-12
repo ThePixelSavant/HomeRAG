@@ -37,7 +37,8 @@ def _context(ctx: Context | None) -> service.Context:
     carries weight is the signed JWT, and identity.verify checks its signature
     against a secret shared with Open WebUI. chat_id binds an approval to one
     conversation and message_id is recorded for the audit log, so a forged pair
-    can only ever make an approval harder to obtain, never easier.
+    can only ever make an approval harder to obtain, never easier. A missing
+    chat_id is refused (service.ChatRequired, ADR-038).
     """
     headers = dict(ctx.headers or {}) if ctx is not None else {}
     lookup = {k.lower(): v for k, v in headers.items()}
@@ -131,6 +132,8 @@ def search_vault(
         return _pending(exc)
     except identity.IdentityError as exc:
         return _denied(exc, "IDENTITY_REJECTED")
+    except service.ChatRequired as exc:
+        return _denied(exc, "CHAT_REQUIRED")
     except PermissionError as exc:
         return _denied(exc, "NOT_PERMITTED")
     except ValueError as exc:
@@ -170,6 +173,8 @@ def fetch_context(
         return _pending(exc)
     except identity.IdentityError as exc:
         return _denied(exc, "IDENTITY_REJECTED")
+    except service.ChatRequired as exc:
+        return _denied(exc, "CHAT_REQUIRED")
     except PermissionError as exc:
         return _denied(exc, "NOT_PERMITTED")
     except ValueError as exc:
@@ -216,6 +221,8 @@ def query_ledger(
         return _pending(exc)
     except identity.IdentityError as exc:
         return _denied(exc, "IDENTITY_REJECTED")
+    except service.ChatRequired as exc:
+        return _denied(exc, "CHAT_REQUIRED")
     except ValueError as exc:
         return _denied(exc, "INVALID_ARGUMENT")
 

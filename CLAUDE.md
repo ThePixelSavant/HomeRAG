@@ -259,9 +259,14 @@ files. Do not relax either guard.
 ### The vault
 
 Three gates in [app/vault/service.py](app/vault/service.py): unlocked → verified
-identity → per-request approval bound to `(subject, chat_id,
+identity, from a chat → per-request approval bound to `(subject, chat_id,
 query_hash)`, single-use. CLI skips only gate 3. **Claude Code gets no
 exemption** — it is a model.
+
+**A verified MCP call with no chat id is refused** (`CHAT_REQUIRED`, ADR-038):
+Open WebUI 0.14's `/api/v1/mcp/{server_id}` sends a valid identity and no chat.
+It relies on the header being absent, not trusted. Do not add custom headers
+to Open WebUI's `rag_vault` connection without rereading the ADR.
 
 **The parent trusts nothing in a parse-worker record** (ADR-037): `_check_vault_record`
 requires `rel_uri` to be a file it sent (relative, no `..`), `doc_id ==
@@ -501,6 +506,14 @@ enforces both halves.
 
 `rebuild-index` blanks hashes with `mark_for_reembed`; it never deletes
 `documents` rows, which are the only home of tombstones and lifecycle flags.
+
+### Updates wait one week after release
+
+Pin the newest release that is at least 7 days old: images (Qdrant, base
+images) and Python packages in `requirements.*.txt` and `pyproject.toml`. Go
+sooner only for a fix to a **published high or critical** advisory; "security
+fixes, update promptly" in release notes is not one. Same rule as `~/Dev/LLM`
+(its ADR-009).
 
 ## Gotchas that have already bitten
 

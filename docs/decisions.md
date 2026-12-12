@@ -1397,6 +1397,53 @@ that opens PDFs.
 second install shares this Qdrant as admin, or the ledger gains a field
 that `parse_amount` should bound separately.
 
+## ADR-038: The vault answers only calls that carry a chat id
+
+**Chosen:** `_gate` refuses an MCP call whose `chat_id` is empty or
+whitespace, after identity is verified and before an approval request exists.
+The tools reply `CHAT_REQUIRED`, and the denial is audited with the principal.
+The CLI path is unaffected.
+
+Open WebUI 0.14.0 is itself an MCP server. `POST /api/v1/mcp/{server_id}`
+relays `tools/call` to any configured tool server, `mcp-vault` included, for
+any signed-in session. The relayed call carries a valid identity assertion but
+no chat id or message id, so it passed gate 2 with nothing to show it came
+from outside a chat. Gates 1 and 3 still held. `~/Dev/LLM` accepted the
+endpoint (its ADR-010) on the condition that the vault closes this route.
+
+**The check relies on the header being absent, not on it being trusted.**
+`X-OpenWebUI-Chat-Id` is unsigned, and a present value still proves nothing.
+Absence is meaningful because on that route Open WebUI builds the outgoing
+headers itself (`build_tool_server_headers`, read in the 0.14.0 source):
+from the connection's auth, its `headers` templates and the user-info block,
+never from the caller's request. Only `open-webui` and `mcp-vault` are on
+`vault-net`, so nothing else can present an assertion and a header of its own.
+The `rag_vault` connection had no auth, no forwarded cookies and no custom
+headers when checked on 2026-12-12.
+
+**Also refused, on purpose:** anything else that reaches the vault through
+Open WebUI without a chat -- channel replies, automations that run outside a
+chat, and `/api/chat/completions` calls sent without a `chat_id`. None is used
+here, and refusing is the safe direction. It is not a bug.
+
+**Still allowed:** `POST /api/v1/mcp` (no server id) with a `turn` parameter
+replays a live agent turn, with that chat's real id. It needs a real chat with
+the vault tools selected, so tool scoping and gate 3 cover it. Its
+`tool_approval_mode: 'full'` is Open WebUI's own approval, not gate 3.
+
+**Rejected:**
+
+- *Blocking the route at a proxy.* There is no proxy in front of Open WebUI.
+- *Checking before identity.* The audit row would not name who used the route.
+- *Reusing `NOT_PERMITTED`.* A distinct code can be searched for in tool
+  replies, and tells a model that retrying will not help.
+
+**Undecided, and separate:** accepting only temporary chats (a `temporary:`
+prefix on the id). It could be added on top of this.
+
+**Revisit if:** the `rag_vault` connection gains custom headers, or an Open
+WebUI release starts copying request headers to tool servers.
+
 ## ADR-039: Qwen4 replaces Qwen3-VL as the vision model
 
 **Chosen:** `settings.vision_model` is `qwen4` (Qwen4-35B-A3B Q4_K_M plus its
