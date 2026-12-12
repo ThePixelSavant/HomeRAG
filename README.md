@@ -15,7 +15,7 @@ your explicit per-request approval.
                                      ┌─ OPEN TIER ──────────────────────┐
   data/inbox/<domain>/ ─> extract ─> │  Qdrant: dense + BM25, plaintext │ ─┐
   ~/Dev (notes)          scan        │  manuals · sdk-docs · notes      │  │   Open WebUI
-                         chunk       └──────────────────────────────────┘  ├─> (Qwen3-VL,
+                         chunk       └──────────────────────────────────┘  ├─> (Coder-Next,
                          embed                                             │    or Claude)
   ~/.claude/projects ──> extract ─>  ┌─ VAULT TIER ─────────────────────┐  │
   data/inbox/receipts/   redact      │  SQLCipher: rows, text, vectors  │ ─┘
@@ -129,6 +129,7 @@ rag ledger [START=] [END=] [GROUP=month]   # receipt totals, exact cents
 rag ledger-review                # receipts flagged for a human
 rag ledger-resolve ID=n [TOTAL=] [DATE=] [MERCHANT=] [CATEGORY=]
 rag receipts-reread [URI=...]    # re-read filed receipts from their encrypted originals
+rag receipts-compare [MODEL=<id>] [URI=...]   # same, diff only, writes nothing
 
 rag backup                       # local bundle, then restic to every repo (daily by timer)
 rag backup-list                  # bundles, latest outcome per destination, snapshots
@@ -295,8 +296,8 @@ so the control is **per-model tool scoping**: give the vault tool to a local-onl
 
 | Preset | Model | Tools |
 |---|---|---|
-| Finance | local Qwen3-VL | `mcp-server` + `mcp-vault` |
-| General | local Qwen3-VL | `mcp-server` |
+| Finance | local Coder-Next | `mcp-server` + `mcp-vault` |
+| General | local Coder-Next | `mcp-server` |
 | Claude | remote | `mcp-server` only |
 
 This is enforced configuration, not a cryptographic boundary. Re-check the

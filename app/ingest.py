@@ -371,6 +371,99 @@ def cmd_receipts_reread(args) -> int:
     return 1 if result.failed else 0
 
 
+_COMPARED_FIELDS = ("txn_date", "merchant", "amount_cents", "currency", "category",
+                    "payment_method", "description", "needs_review")
+
+
+def _compared_value(field: str, value):
+    if field == "amount_cents" and isinstance(value, int):
+        return f"{value / 100:.2f}"
+    return "" if value is None else str(value)
+
+
+def _line_items(raw) -> list[tuple[str, int | None]]:
+    try:
+        items = json.loads(raw or "[]")
+    except ValueError:
+        return []
+    return [
+        (" ".join(str(i.get("description") or "").split()), i.get("amount_cents"))
+        for i in items if isinstance(i, dict)
+    ] if isinstance(items, list) else []
+
+
+def cmd_receipts_compare(args) -> int:
+    """Read filed receipts with the configured vision model and print each
+    reading beside the ledger row it would replace. Writes nothing (see
+    sync.compare_receipts); `make receipts-compare MODEL=...` picks the model."""
+    from app.receipts import RECEIPT_DOMAINS
+
+    marker = Source(id="receipts (compare)", type=INBOX, domain=sorted(RECEIPT_DOMAINS)[0],
+                    path=settings.inbox_path)
+    _unlock_for_vault_sources([marker])
+    if not AGENT.is_unlocked():
+        raise SystemExit("The originals are encrypted; nothing was read without the key.")
+    print(f"Reading with {settings.vision_model}; the ledger is not changed.\n")
+    with sync.sync_lock():
+        entries = sync.compare_receipts(uri=args.uri)
+
+    same = differ = failed = 0
+    seconds: dict[str, list[float]] = {}
+    for entry in entries:
+        kind = "text" if entry["input"] == "text" else "image"
+        print(f"== {entry['uri']}  ({entry['input'] or '?'}, {entry['seconds']} s)")
+        if entry["read"] is None:
+            failed += 1
+            print(f"   NOT READ: {entry['error']}\n")
+            continue
+        seconds.setdefault(kind, []).append(entry["seconds"])
+        filed = entry["filed"][0] if entry["filed"] else {}
+        if filed and (filed.get("review_notes") or "").startswith("resolved by hand"):
+            print("   filed row was resolved by hand: treat it as the right answer")
+        if filed:
+            print(f"   filed by {filed.get('extracted_by')}")
+        changed = [
+            f for f in _COMPARED_FIELDS
+            if _compared_value(f, filed.get(f)) != _compared_value(f, entry["read"].get(f))
+        ]
+        if not changed:
+            same += 1
+            print("   same on every compared field")
+        else:
+            differ += 1
+            width = max(len(f) for f in changed)
+            for f in changed:
+                print(f"   {f:<{width}}  filed: {_compared_value(f, filed.get(f)) or '-':<30}"
+                      f"  new: {_compared_value(f, entry['read'].get(f)) or '-'}")
+        # As returned by each model, before parsing: "-" is null, i.e. the
+        # model said it was not printed.
+        print("   raw      " + "  ".join(f"{f:>10}" for f in sync.RECEIPT_SUM_FIELDS))
+        for label, sums in (("filed", entry["filed_sums"]), ("new", entry["read_sums"])):
+            if sums:
+                print(f"   {label:<8} " + "  ".join(
+                    f"{sums.get(f) if sums.get(f) is not None else '-':>10}" for f in sync.RECEIPT_SUM_FIELDS
+                ))
+            else:
+                print(f"   {label:<8} (no stored reading)")
+        if filed.get("review_notes") != entry["read"].get("review_notes"):
+            print(f"   filed review notes: {filed.get('review_notes') or '-'}")
+            print(f"   new review notes:   {entry['read'].get('review_notes') or '-'}")
+        # Line items are compared as (description, amount), so a dropped or
+        # merged line shows up as exactly which line it was.
+        old_items, new_items = (_line_items(r.get("line_items")) for r in (filed, entry["read"]))
+        for label, items in (("only filed", [i for i in old_items if i not in new_items]),
+                             ("only new  ", [i for i in new_items if i not in old_items])):
+            for description, amount in items:
+                print(f"   {label}  {_compared_value('amount_cents', amount) or '?':>9}  {description}")
+        print()
+
+    print(f"{len(entries)} receipt(s): {same} same, {differ} different, {failed} not read.")
+    for kind, values in sorted(seconds.items()):
+        values.sort()
+        print(f"  {kind}: median {values[len(values) // 2]} s over {len(values)}")
+    return 1 if failed else 0
+
+
 def cmd_reindex(args) -> int:
     sources = [s for s in all_sources() if s.id == args.source_id]
     if not sources:
@@ -1180,6 +1273,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("receipts-reread", help="read filed receipts again from their encrypted originals")
     p.add_argument("--uri", help="just this receipt, e.g. IMG_1234.jpg")
     p.set_defaults(func=cmd_receipts_reread)
+
+    p = sub.add_parser("receipts-compare",
+                       help="read filed receipts again and diff against the ledger, writing nothing")
+    p.add_argument("--uri", help="just this receipt, e.g. IMG_1234.jpg")
+    p.set_defaults(func=cmd_receipts_compare)
 
     p = sub.add_parser("reindex", help="force a full re-embed of one source")
     p.add_argument("source_id")

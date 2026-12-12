@@ -394,7 +394,7 @@ def test_absurd_amounts_are_not_read_as_cents():
 
 
 @pytest.mark.parametrize("hostile", ["../escape-reread.jpg", "ABSOLUTE"])
-def test_reread_never_writes_outside_its_private_directory(vault_source, tmp_path, monkeypatch, hostile):
+def test_reread_and_compare_never_write_outside_their_private_directory(vault_source, tmp_path, monkeypatch, hostile):
     import tempfile
     from pathlib import Path
 
@@ -425,6 +425,10 @@ def test_reread_never_writes_outside_its_private_directory(vault_source, tmp_pat
     try:
         result = sync.reread_receipts("run-r")
         assert result.failed == 1
+        assert not escaped.exists(), "a decrypted original was written outside tmp"
+        # The comparison decrypts through the same helper.
+        [entry] = sync.compare_receipts()
+        assert entry["error"].startswith("refused")
         assert not escaped.exists(), "a decrypted original was written outside tmp"
     finally:
         escaped.unlink(missing_ok=True)

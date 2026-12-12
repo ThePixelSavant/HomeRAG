@@ -754,6 +754,8 @@ process that parses untrusted receipts.
 
 ## ADR-029: Qwen3-VL reads receipts; Coder-Next answers chats
 
+*Vision half superseded by [ADR-039](#adr-039-qwen4-replaces-qwen3-vl-as-the-vision-model): `qwen4` reads receipts. Coder-Next still answers chats.*
+
 **Chosen:** llama-server's router serves both models. `qwen3-vl` reads
 receipts at ingest. RAG chats run on `qwen3-coder-next`, with Open WebUI's
 built-in tools off.
@@ -788,7 +790,7 @@ linear attention and a compact tool format appears.
 
 ## ADR-030: PDF pages the text layer cannot serve are read by the vision model
 
-**Chosen:** `qwen3-vl` transcribes a PDF page to markdown when the page has no
+**Chosen:** the vision model (`qwen3-vl` then; `qwen4` since ADR-039) transcribes a PDF page to markdown when the page has no
 text layer (automatically, per page, at most `transcribe_max_auto_pages` = 30
 per document) or when a human names it with `rag transcribe`. On a page that
 has a text layer, every number in the transcription must also be in that
@@ -1394,3 +1396,45 @@ that opens PDFs.
 **Revisit if:** the worker needs to create collections (it should not), a
 second install shares this Qdrant as admin, or the ledger gains a field
 that `parse_amount` should bound separately.
+
+## ADR-039: Qwen4 replaces Qwen3-VL as the vision model
+
+**Chosen:** `settings.vision_model` is `qwen4` (Qwen4-35B-A3B Q4_K_M plus its
+Q8_0 `mmproj`) for receipts and PDF page transcription, and `qwen3-vl` leaves
+llama-server's router. Every field of the receipt schema is required, nullable
+except `line_items`. RAG chats stay on Coder-Next until `~/Dev/LLM`'s
+`docs/rag-chat-eval.md` is run; this decides the vision half of ADR-029 only.
+
+Measured on 2026-12-12 with `rag receipts-compare` (read-only, added for this)
+and the same 19 PDF pages through both models:
+
+- **Receipts.** Same totals and dates on all three filed receipts. On the
+  Batteries Plus photo Qwen3-VL charged a description's "Reg Price 10.00" as a
+  +10.00 line -- the misread the image prompt already warns against -- so
+  lines + tax missed the total by 10.00. Qwen4 read all seven lines right, and
+  under the required schema its reading needed no review at all. Photo: 28 s
+  against 68 s.
+- **Transcription.** 14 of 19 readings passed the number check for each model.
+  Qwen4 was better on six pages, Qwen3-VL on one (IntelliFlo p30, where Qwen4
+  merged two side-by-side tables and gridded a chart). Qwen3-VL invented ten
+  numbers on one page as fake image links (`imgur.com/1234567.png`); Qwen4's
+  two wrong numbers were both caught by the check. Qwen4 drops running
+  headers and footers as the prompt asks, and transcribes text inside
+  screenshots, which the check then rejects because a text layer cannot hold
+  it. Same speed on ordinary pages. Both run out of tokens on Roland's A3
+  sheets.
+
+**The schema change is the model's, not a general fix.** With only merchant,
+date, line items and total required, Qwen4 omitted the tax and the
+lines-plus-tax check failed on a correct reading. Required, it wrote 8.52.
+The same schema broke Qwen3-VL on a scanned PDF (every amount null, total
+lost), so it cannot be applied to one model and kept for the other. Required,
+Qwen4 also writes a bare `$` as the currency, and asking for null instead did
+not stop it, so validation reads a bare `$` as no currency: USD, no review.
+
+**Rejected:** keeping Qwen3-VL for transcription alone, which would keep a
+second 19 GB model resident to win one page in nineteen.
+
+**Revisit if:** a receipt or page reads worse than its filed version under
+`receipts-compare`, or the chat eval moves RAG chats to Qwen4 (ADR-029's
+other half).

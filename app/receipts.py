@@ -72,8 +72,13 @@ SCHEMA = {
         "payment_method": {"type": ["string", "null"]},
         "category": {"type": ["string", "null"], "enum": [*CATEGORIES, None]},
     },
-    "required": ["merchant", "date", "line_items", "total"],
 }
+# Every field is required; all but line_items may be null. The schema
+# constrains the answer, and an optional property may be left out entirely:
+# Qwen4 read every line of a receipt correctly and omitted its tax, so the
+# lines + tax check failed on a reading that was right. Required, the model
+# must write each key and say null itself when nothing is printed.
+SCHEMA["required"] = list(SCHEMA["properties"])
 
 # What the model is told depends on what it is looking at. Each rule below
 # comes from a misread of a real receipt, and one of them cost the other:
@@ -245,6 +250,11 @@ def validate(
         notes.append(f"no total read ({raw.get('total')!r}); recorded as 0")
 
     currency = (raw.get("currency") or "").strip().upper()
+    # A bare "$" says no more than a blank: USD by default, no review. Qwen4
+    # writes it now that the field is required, and asking for null instead
+    # did not stop it. Any other symbol (EUR, GBP) still goes to review.
+    if currency == "$":
+        currency = ""
     if currency and not re.fullmatch(r"[A-Z]{3}", currency):
         notes.append(f"currency {currency!r} not an ISO code; recorded as {DEFAULT_CURRENCY}")
         currency = ""

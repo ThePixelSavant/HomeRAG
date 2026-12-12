@@ -12,7 +12,7 @@ export
 USER_VARS := FILE URI DOMAIN DOMAINS MOVE SOURCE PAGES CLEAR Q LIMIT SUPERSEDED STALE ARGS \
              JSON NORECORD YES FORCE MATCH ALL OLD NEW AFTER REASON STATE TTL MERCHANT \
              CATEGORY START END GROUP ID TOTAL DATE CODE N KEEP REPO BUNDLE VAULT FROM \
-             NAME READ DAYS REVOKE ADMIN_PORT
+             NAME READ DAYS REVOKE ADMIN_PORT MODEL
 $(foreach v,$(USER_VARS),$(if $(filter undefined,$(origin $(v))),,$(eval override $(v) := $$(value $(v)))))
 
 COMPOSE    = docker compose
@@ -37,7 +37,7 @@ BACKUP     = scripts/rag-backup
 .PHONY: up check-vault-net down logs build doctor warm-cache ingest reindex transcribe add query eval status \
         rebuild-index review-quarantine supersede stale retract restore lifecycle list \
         unlock lock vault-status vault-query vault-list vault-lifecycle \
-        approve vault-audit ledger ledger-review ledger-resolve receipts-reread admin test \
+        approve vault-audit ledger ledger-review ledger-resolve receipts-reread receipts-compare admin test \
         backup backup-local backup-offsite backup-offsite-init backup-list backup-verify \
         backup-restore backup-ack tenant-create tenant-token tenant-list tenant-revoke \
         tenant-delete worker-token init-collection reset-collection
@@ -211,6 +211,9 @@ ledger:                 ## Receipt totals in exact cents: make ledger [START=] [
 
 receipts-reread:        ## Re-read filed receipts from their encrypted originals: make receipts-reread [URI=IMG_1.jpg]
 	$(WORKER) receipts-reread $(if $(URI),--uri "$$URI")
+
+receipts-compare:       ## Read filed receipts again and diff against the ledger; writes nothing: make receipts-compare [MODEL=<id>] [URI=IMG_1.jpg]
+	$(COMPOSE) run --rm $(if $(MODEL),-e VISION_MODEL="$$MODEL") ingestion-worker receipts-compare $(if $(URI),--uri "$$URI")
 
 ledger-review:          ## Ledger rows flagged for a human, with why
 	@$(VAULTRUN) ledger-review $(if $(JSON),--json)
