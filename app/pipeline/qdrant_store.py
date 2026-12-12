@@ -68,9 +68,22 @@ class SnapshotChecksumError(RuntimeError):
     pass
 
 
+class QdrantKeyMissing(RuntimeError):
+    """No Qdrant key configured. Every service must hold one (ADR-033, ADR-037)."""
+
+
 def get_client() -> QdrantClient:
     global _client
     if _client is None:
+        if not settings.qdrant_api_key:
+            # Fail closed here rather than connect unkeyed. The worker's key is
+            # optional at the compose level (see docker-compose.yml) so that
+            # `make worker-token` can run before a token exists.
+            raise QdrantKeyMissing(
+                "No Qdrant key configured (QDRANT_API_KEY is empty). For the ingestion "
+                "worker, run `make worker-token` and put the result in .env as "
+                "QDRANT_WORKER_TOKEN."
+            )
         _client = QdrantClient(url=settings.qdrant_url, api_key=settings.qdrant_api_key)
     return _client
 

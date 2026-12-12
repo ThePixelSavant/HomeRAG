@@ -398,8 +398,11 @@ before the MCP app sees anything.
 - Changing the variable needs `docker compose up -d mcp-server`; a restart
   does not re-read `.env`.
 - **The worker never holds the main key** (ADR-037). `ingestion-worker` has no
-  `env_file` and `QDRANT_API_KEY: ${QDRANT_WORKER_TOKEN:?}`, a token for this
-  install's collection pair from `make worker-token`. The main key is in
+  `env_file` and `QDRANT_API_KEY: ${QDRANT_WORKER_TOKEN:-}`, a token for this
+  install's collection pair from `make worker-token`. **`:-`, not `:?`**:
+  compose interpolates every service before filtering by profile, so a
+  required variable there made `make worker-token` itself fail until the token
+  existed. `get_client` raises `QdrantKeyMissing` instead. The main key is in
   `qdrant-admin` (profile `admin`, no document mounts) only. poppler subprocesses
   get `tool_env()`: PATH and locale.
 - **Qdrant keys are required** (`${VAR:?}`): unkeyed, anything on `llm-net`

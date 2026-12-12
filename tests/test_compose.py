@@ -116,7 +116,9 @@ def test_the_worker_that_parses_untrusted_files_never_holds_the_main_key(service
     worker = services["ingestion-worker"]
     assert not _env_files(worker)
     key = worker["environment"]["QDRANT_API_KEY"]
-    assert key.startswith("${QDRANT_WORKER_TOKEN:?"), key
+    # Optional at the compose level so `make worker-token` can mint it;
+    # get_client refuses to run without it (test_qdrant_key_missing...).
+    assert key == "${QDRANT_WORKER_TOKEN:-}", key
     assert "${QDRANT_API_KEY" not in key
     # Nor any other secret it has no use for.
     secrets = {"QDRANT_READ_ONLY_API_KEY", "MCP_CLIENT_TOKENS", "REPORT_TOKEN"} | VAULT_ONLY
@@ -211,6 +213,29 @@ def test_the_tenant_override_runs_no_qdrant_and_points_everything_at_the_shared_
     for name, service in override.items():
         assert not _env_files(service), name
         assert not (_env_keys(service) & VAULT_ONLY), name
+
+
+def test_qdrant_key_missing_fails_closed(monkeypatch):
+    """The worker's token is optional at the compose level so `make
+    worker-token` can run before one exists. The client must then refuse to
+    connect unkeyed rather than quietly try."""
+    from app.config import settings
+    from app.pipeline import qdrant_store
+
+    qdrant_store.reset_client()
+    monkeypatch.setattr(settings, "qdrant_api_key", None)
+    try:
+        with pytest.raises(qdrant_store.QdrantKeyMissing, match="make worker-token"):
+            qdrant_store.get_client()
+    finally:
+        qdrant_store.reset_client()
+
+
+def test_worker_token_can_be_minted_before_it_exists():
+    """Regression: `${QDRANT_WORKER_TOKEN:?}` on ingestion-worker made every
+    compose command -- including `make worker-token` -- fail while unset."""
+    text = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text()
+    assert "${QDRANT_WORKER_TOKEN:?" not in text
 
 
 def test_compose_vision_model_default_matches_settings(services):

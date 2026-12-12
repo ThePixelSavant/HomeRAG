@@ -298,7 +298,13 @@ services:
       <<: *ingest-env
       # Read-write on the collection pair only. Minted by `make worker-token`
       # (through qdrant-admin) and renewed the same way before it expires.
-      QDRANT_API_KEY: ${QDRANT_WORKER_TOKEN:?run make worker-token and put the result in .env as QDRANT_WORKER_TOKEN}
+      #
+      # `:-`, not `:?`, deliberately. Compose interpolates every service in the
+      # file before it filters by profile, so a required variable here made
+      # `make worker-token` -- the command that mints it -- and every other
+      # compose command fail until it was set. The worker refuses to run
+      # without it instead: qdrant_store.get_client raises QdrantKeyMissing.
+      QDRANT_API_KEY: ${QDRANT_WORKER_TOKEN:-}
     volumes:
       - ./data:/data
       - ./sources.yaml:/app/sources.yaml:ro
