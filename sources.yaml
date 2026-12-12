@@ -27,6 +27,10 @@ sources:
       - "**/.venv/**"
       - "**/site-packages/**"
       - "**/.git/**"
+      # The chat eval's questions AND expected answers. Indexed, it ranked in
+      # the top 3 for five of its own questions, so a model could pass by
+      # reading the key.
+      - "LLM/docs/rag-chat-eval.md"
 
   # Past Claude Code sessions. VAULT tier: transcripts carry pasted secrets,
   # file contents and working paths, so they are encrypted and gated rather

@@ -1486,3 +1486,49 @@ second 19 GB model resident to win one page in nineteen.
 **Revisit if:** a receipt or page reads worse than its filed version under
 `receipts-compare`, or the chat eval moves RAG chats to Qwen4 (ADR-029's
 other half).
+
+## ADR-040: A model gets ledger amounts as text, and categories in any case
+
+**Chosen:** `query_ledger` over MCP returns `total` and every `amount` as text
+ready to quote (`"$306.84"`) and no integer cents (`receipts.ledger_for_model`).
+`category` is folded to its stored spelling before the gate, and an unknown one
+is refused with the valid list. The CLI still prints cents.
+
+Both came from the chat eval of 2026-12-12 (`~/Dev/LLM/docs/rag-chat-eval.md`),
+run against a simulated vault with invented figures:
+
+- **A wrong total.** Given `total_cents: 30684`, Qwen4 wrote "$306.82" in one
+  run of three. ADR-026 already says the model copies strings and Python does
+  arithmetic; moving a decimal point is arithmetic.
+- **A missing category.** Qwen4 asked for `Dining` in all three runs. The
+  ledger stores `dining` and compared exactly, so it found nothing, and twice
+  the model reported no dining spending.
+
+The category is folded before the gate, not in the SQL, so `Dining` and
+`dining` are one approval, and a category that can only return nothing never
+reaches the owner.
+
+**Rejected:**
+
+- *Sending cents and text together.* The model can still pick the cents.
+- *A line in the prompt about dividing by 100.* It asks for care instead of
+  removing the step.
+- *An enum in the tool's schema.* `Dining` would fail validation with an
+  SDK error instead of working.
+- *Listing the categories in the tool description.* Tried first. Coder-Next
+  then added `category: other` to "How much did I spend at Batteries Plus this
+  year?" in 3 runs of 5, which dropped one of the two receipts and halved the
+  total. The refusal of an unknown category carries the list instead.
+- *"Leave it out unless the question asks about one."* Tried second. Asked
+  about dining, Qwen4 then left the filter out in 3 runs of 8, and in two of
+  them fetched the whole month and picked the rows out itself.
+
+The description now reads "One exact category, such as dining." With it both
+models answered both questions correctly in 8 runs of 8. Tool descriptions are
+prompt: rerun the eval's vault questions on every chat model after editing one.
+
+The eval document is excluded from `dev-notes` (`sources.yaml`): it holds the
+expected answers, and ranked in the top 3 for five of its own questions.
+
+**Revisit if:** the ledger holds more than one currency. A grouped or overall
+total still adds them together and labels the sum USD, as it did before.

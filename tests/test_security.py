@@ -623,3 +623,37 @@ def test_the_control_socket_is_unreachable_outside_the_vault_container(tmp_path,
     # And by default it is not on the directory the worker mounts.
     defaults = type(settings).model_fields
     assert defaults["vault_control_socket"].default.parent != defaults["vault_db_path"].default.parent
+
+
+def test_a_category_is_one_request_however_it_is_spelled(unlocked, token):
+    grants.REGISTRY.clear()
+    tok = token()
+    with pytest.raises(grants.PendingApproval) as excinfo:
+        service.query_ledger(category="Dining", ctx=mcp_ctx(tok))
+    assert excinfo.value.grant.arguments["category"] == "dining"
+    grants.REGISTRY.approve(excinfo.value.grant.code)
+    service.query_ledger(category="dining", ctx=mcp_ctx(tok, message="m2"))
+
+
+def test_an_unknown_category_never_costs_an_approval(unlocked, token):
+    import app.vault_server as vault_server
+
+    grants.REGISTRY.clear()
+    reply = vault_server.query_ledger(
+        category="Restaurants",
+        ctx=_HTTPContext({"X-OpenWebUI-User-Jwt": token(), "X-OpenWebUI-Chat-Id": "c1"}),
+    )
+    assert reply["error"] == "INVALID_ARGUMENT" and "dining" in reply["detail"]
+    assert grants.REGISTRY.pending() == []
+
+
+def test_the_ledger_tool_replies_with_text_amounts(unlocked, token):
+    """The whole tool path, so the formatting cannot be bypassed by the server."""
+    import app.vault_server as vault_server
+
+    grants.REGISTRY.clear()
+    ctx = _HTTPContext({"X-OpenWebUI-User-Jwt": token(), "X-OpenWebUI-Chat-Id": "c1"})
+    assert vault_server.query_ledger(ctx=ctx)["error"] == "PENDING_APPROVAL"
+    grants.REGISTRY.approve(grants.REGISTRY.pending()[0].code)
+    reply = vault_server.query_ledger(ctx=ctx)
+    assert reply["total"] == "$0.00" and "total_cents" not in reply

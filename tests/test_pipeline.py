@@ -1173,3 +1173,18 @@ def test_check_collection_does_not_retry_a_rejected_key(monkeypatch):
     with pytest.raises(UnexpectedResponse):
         qdrant_store.check_collection(wait_seconds=60)
     assert client.calls == 1
+
+
+def test_the_chat_evals_answer_key_is_not_indexed():
+    """It ranked in the top 3 for five of its own questions."""
+    from pathlib import Path
+
+    from app.pipeline import sync
+    from app.sources import load_sources
+
+    manifest = Path(__file__).resolve().parent.parent / "sources.yaml"
+    if not manifest.exists():
+        pytest.skip("sources.yaml is not in the image")
+    notes = next(s for s in load_sources(manifest) if s.id == "dev-notes")
+    assert sync._matches("LLM/docs/rag-chat-eval.md", notes.exclude)
+    assert not sync._matches("LLM/docs/open-webui.md", notes.exclude)

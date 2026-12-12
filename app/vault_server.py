@@ -18,7 +18,7 @@ from typing import Annotated
 from mcp.server.mcpserver import Context, MCPServer
 from pydantic import Field
 
-from app import documents
+from app import documents, receipts
 from app.config import settings
 from app.domains import Tier, domains_in
 from app.vault import control, grants, identity, service
@@ -194,26 +194,30 @@ def query_ledger(
     """Aggregate receipts and transactions with exact arithmetic.
 
     Totals come from SQL over typed integer cents, not from summarising
-    retrieved text, so they are exact rather than approximate.
+    retrieved text, so they are exact rather than approximate. `total` and
+    every `amount` arrive ready to quote: copy them as they are, and do not add
+    them up yourself.
 
     Args:
         start_date: ISO date, inclusive (YYYY-MM-DD).
         end_date: ISO date, inclusive.
         merchant: Part of the merchant name, any case ("costco" matches
             "COSTCO WHOLESALE #123"). Use the shortest name that identifies it.
-        category: Exact category.
+        category: One exact category, such as dining.
         group_by: One of month, merchant, category.
         limit: Maximum rows (default 100).
     """
     filters = {k: v for k, v in (("merchant", merchant), ("category", category)) if v}
     try:
-        return service.query_ledger(
-            start_date=start_date,
-            end_date=end_date,
-            group_by=group_by,
-            limit=limit,
-            ctx=_context(ctx),
-            **filters,
+        return receipts.ledger_for_model(
+            service.query_ledger(
+                start_date=start_date,
+                end_date=end_date,
+                group_by=group_by,
+                limit=limit,
+                ctx=_context(ctx),
+                **filters,
+            )
         )
     except VaultSealed as exc:
         return _denied(exc, "VAULT_SEALED")
