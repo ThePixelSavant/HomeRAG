@@ -15,7 +15,7 @@ your explicit per-request approval.
                                      ┌─ OPEN TIER ──────────────────────┐
   data/inbox/<domain>/ ─> extract ─> │  Qdrant: dense + BM25, plaintext │ ─┐
   ~/Dev (notes)          scan        │  manuals · sdk-docs · notes      │  │   Open WebUI
-                         chunk       └──────────────────────────────────┘  ├─> (Coder-Next,
+                         chunk       └──────────────────────────────────┘  ├─> (Qwen4,
                          embed                                             │    or Claude)
   ~/.claude/projects ──> extract ─>  ┌─ VAULT TIER ─────────────────────┐  │
   data/inbox/receipts/   redact      │  SQLCipher: rows, text, vectors  │ ─┘
@@ -299,8 +299,8 @@ so the control is **per-model tool scoping**: give the vault tool to a local-onl
 
 | Preset | Model | Tools |
 |---|---|---|
-| Finance | local Coder-Next | `mcp-server` + `mcp-vault` |
-| General | local Coder-Next | `mcp-server` |
+| Finance | local Qwen4 | `mcp-server` + `mcp-vault` |
+| General | local Qwen4 | `mcp-server` |
 | Claude | remote | `mcp-server` only |
 
 This is enforced configuration, not a cryptographic boundary. Re-check the

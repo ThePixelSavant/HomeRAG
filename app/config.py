@@ -97,8 +97,8 @@ class Settings(BaseSettings):
     # --- Vision model (receipt extraction) ---
     llama_url: str = "http://llama-server:8080"
     # The id llama-server's router serves the vision model under: receipts and
-    # PDF page transcription. Qwen4 replaced qwen3-vl (ADR-039); Coder-Next
-    # still answers RAG chats and stays the coding model.
+    # PDF page transcription. Qwen4 replaced qwen3-vl (ADR-039). Which model
+    # answers RAG chats is set by the Open WebUI preset, not here (ADR-042).
     vision_model: str = "qwen4"
     # A photographed receipt costs ~1,500 image tokens plus the projector's
     # encode, prefilled on the CPU at ~70 tokens/s: minutes, not seconds.
