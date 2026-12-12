@@ -653,6 +653,42 @@ def add_quarantine(
     return int(cursor.lastrowid)
 
 
+def hold_in_place(
+    conn: sqlite3.Connection, *, path: str, domain: str, rules: str, reason: str
+) -> bool:
+    """Record a file held back where it lies (ADR-041). True if it is a new hold.
+
+    The file is met again on every run, so an open record is updated rather
+    than joined by another. `path == origin_path` is what marks it as unmoved.
+    """
+    cursor = conn.execute(
+        "UPDATE quarantine SET rules=?, reason=? "
+        "WHERE origin_path=? AND path=origin_path AND resolved_at IS NULL",
+        (rules, reason, path),
+    )
+    if cursor.rowcount:
+        return False
+    add_quarantine(
+        conn, path=path, origin_path=path, domain=domain, rules=rules, reason=reason
+    )
+    return True
+
+
+def held_in_place(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return [row for row in open_quarantine(conn) if row["path"] == row["origin_path"]]
+
+
+def release_in_place(conn: sqlite3.Connection, path: str, resolution: str) -> None:
+    """Close the record of a file that no longer needs holding. A no-op otherwise.
+
+    Nothing else would: the file was never moved, so there is nothing to
+    re-file, and an open record keeps `make doctor` warning.
+    """
+    for row in held_in_place(conn):
+        if row["path"] == path:
+            resolve_quarantine(conn, row["id"], resolution)
+
+
 def open_quarantine(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     return conn.execute(
         "SELECT * FROM quarantine WHERE resolved_at IS NULL ORDER BY detected_at"

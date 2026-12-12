@@ -1532,3 +1532,41 @@ expected answers, and ranked in the top 3 for five of its own questions.
 
 **Revisit if:** the ledger holds more than one currency. A grouped or overall
 total still adds them together and labels the sum USD, as it did before.
+
+## ADR-041: A flagged file is moved only out of the inbox
+
+**Chosen:** the sensitivity scan moves a flagged file to `data/quarantine/` only
+when it came from an inbox. A file in any other source is recorded where it
+lies: `quarantine.path` equals `origin_path`, nothing is copied, and its
+`documents` row reads `quarantined`. Each run updates the one open record. The
+record closes itself when the file is clean, deleted, excluded or retracted.
+
+`dev-notes` mounts `~/Dev` read-only. On 2026-12-12 it met a cloned repository's
+`SKILL.md` containing "account", "balance" and "statement". The move copied the
+file, could not delete the original, and raised before recording anything. The
+file never reached the embedder, but the run reported a failure,
+`review-quarantine` listed nothing, and every later run would have failed on it.
+
+The inbox is this stack's own drop folder. Everything else is somebody's
+working tree, where removing a file breaks a repository even if the mount
+allows it, so the source type decides, not whether the move succeeds.
+
+**Rejected:**
+
+- *Mounting `/docs` writable.* It would let the worker, which parses untrusted
+  files, change every repository on the machine.
+- *Copying to quarantine and leaving the original.* A second copy of something
+  flagged as sensitive, and one that backups would then carry.
+- *Loosening the bank-statement rule.* Three ordinary words are a weak signal,
+  but a real statement may offer no stronger one, and a missed one cannot be
+  taken back out of a vector.
+- *An override that indexes a flagged file anyway.* Nothing needs it yet, and
+  it is a switch that turns the scan off.
+
+**Cost:** a held file is read and scanned again on every run. For markdown that
+is nothing. A flagged scanned PDF in a `local` source would be transcribed
+again each time, since a flagged reading is never cached; no such source exists
+today.
+
+**Revisit if:** a `local` source holds PDFs, or false positives become common
+enough that people wave them through.

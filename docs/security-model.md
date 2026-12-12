@@ -485,6 +485,8 @@ misfiling happens, so:
 2. Every open-tier document is scanned before embedding for Luhn-valid card
    numbers, SSN/IBAN/routing/account shapes, key and token prefixes, and
    co-occurring financial vocabulary. A hit means **quarantine, not index**.
+   Only inbox files are moved; a file in a source indexed where it lies is
+   recorded and left alone, so no second copy of it is made (ADR-041).
 3. Vault-tier text is **redacted** before embedding. The vault is encrypted
    anyway, but a secret that never enters a vector is one fewer thing to reason
    about.

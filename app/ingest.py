@@ -14,6 +14,7 @@ import getpass
 import hashlib
 import json
 import logging
+import shlex
 import shutil
 import sys
 from pathlib import Path
@@ -1237,9 +1238,24 @@ def cmd_review_quarantine(args) -> int:
         print(f"  id={row['id']}  {Path(row['path']).name}")
         print(f"     filed as : {row['domain']}  (from {row['origin_path']})")
         print(f"     tripped  : {row['reason']}")
-        print(f"     resolve  : make add FILE={row['path']} DOMAIN=<vault-domain>")
-        print(f"                or re-file and re-run ingest to index it as open\n")
+        if row["path"] == row["origin_path"]:
+            print("     held     : where it is. Nothing was moved or copied, and it is not indexed")
+            print(f"     resolve  : rag retract {shlex.quote(_held_uri(row))} \"<reason>\"   (never index it)")
+            print("                or edit it, or exclude it in sources.yaml, then re-run ingest\n")
+            continue
+        # The host's path, not the container's: the command runs on the host.
+        print(f"     resolve  : rag add {shlex.quote('data/quarantine/' + Path(row['path']).name)} <vault-domain>")
+        print("                or re-file and re-run ingest to index it as open\n")
     return 0
+
+
+def _held_uri(row) -> str:
+    """The uri `retract` knows a file held in place by: relative to its source."""
+    held = Path(row["origin_path"])
+    for source in all_sources():
+        if source.path and source.type != INBOX and held.is_relative_to(source.path):
+            return str(held.relative_to(source.path))
+    return str(held)
 
 
 # --------------------------------------------------------------------------
