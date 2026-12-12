@@ -120,7 +120,7 @@ def test_the_parse_worker_gets_no_secrets(monkeypatch, tmp_path):
         "VAULT_JWT_SECRET": "dummy-jwt",
         "SOMETHING_NEW_AND_SECRET": "dummy-new",
         "LLAMA_URL": "http://llama:8080",
-        "VISION_MODEL": "qwen3-vl",
+        "VISION_MODEL": "qwen4",
         "FASTEMBED_CACHE_PATH": "/models",
     }.items():
         monkeypatch.setenv(name, value)
@@ -140,7 +140,7 @@ def test_the_parse_worker_gets_no_secrets(monkeypatch, tmp_path):
                    "REPORT_TOKEN", "VAULT_JWT_SECRET", "SOMETHING_NEW_AND_SECRET"):
         assert secret not in env
     assert env["LLAMA_URL"] == "http://llama:8080"
-    assert env["VISION_MODEL"] == "qwen3-vl"
+    assert env["VISION_MODEL"] == "qwen4"
     assert env["FASTEMBED_CACHE_PATH"] == "/models"
     assert "PATH" in env
 

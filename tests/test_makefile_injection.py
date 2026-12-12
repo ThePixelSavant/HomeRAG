@@ -45,6 +45,7 @@ CASES = [
     ("ledger", ["MERCHANT"], {}),
     ("ledger-resolve", ["MERCHANT"], {"ID": "1"}),
     ("receipts-reread", ["URI"], {}),
+    ("receipts-compare", ["URI", "MODEL"], {}),
     ("backup-verify", ["BUNDLE"], {}),
     ("backup-restore", ["FROM"], {}),
     ("tenant-create", ["NAME"], {}),

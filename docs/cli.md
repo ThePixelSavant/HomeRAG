@@ -149,7 +149,7 @@ rag transcribe URI=<pdf> CLEAR=1           # drop the request
 ```
 
 Pages **without a text layer** (a scan, or a scanned insert in a digital
-manual) are read by `qwen3-vl` automatically on every ingest, up to
+manual) are read by the vision model (`qwen4`) automatically on every ingest, up to
 `TRANSCRIBE_MAX_AUTO_PAGES` (30) per document. Use `transcribe` for the rest:
 
 - a page whose text layer mangles it — a whitespace-aligned table comes out as
@@ -477,6 +477,24 @@ into memory (`/dev/shm`), has the keyless parse worker read it exactly as a new
 receipt, and replaces that receipt's chunks and ledger row. Flags are
 re-evaluated from scratch; a row you resolved by hand is re-read like any other,
 so re-resolve it if the reading still needs you.
+
+#### `rag receipts-compare` — see a re-read before it happens
+
+```bash
+rag receipts-compare                             # every filed receipt, configured model
+rag receipts-compare MODEL=<id> URI=IMG_1.jpg    # another model, one receipt
+```
+
+The same decrypt-and-read path as `receipts-reread`, but it **writes nothing**:
+each reading is validated as a new one would be and printed beside the ledger
+row it would replace, field by field, with the raw subtotal, tax, tip,
+discounts and total from both readings, the line items only one of them has,
+its input (text layer or image) and wall time. A row you resolved by hand is
+marked as the right answer. `MODEL` starts the worker under
+`VISION_MODEL=<id>`, which must be a model llama-server's router serves; the
+first receipt includes its load if it is not resident. Use it before a prompt
+or model change reaches the ledger, then `receipts-reread` to apply it
+(ADR-039 is the worked example).
 
 There is no MCP tool for any of this: a model may not decide that a figure is
 right.
