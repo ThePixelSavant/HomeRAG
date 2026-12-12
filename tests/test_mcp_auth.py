@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import shutil
+import subprocess
+from pathlib import Path
+
 import pytest
 from starlette.applications import Starlette
 from starlette.responses import PlainTextResponse
@@ -10,6 +14,8 @@ from starlette.testclient import TestClient
 
 from app import mcp_auth
 from app.config import settings
+
+ROOT = Path(__file__).resolve().parent.parent
 
 WEBUI = "w" * 64
 CLAUDE = "c" * 64
@@ -141,3 +147,56 @@ def test_real_server_will_not_start_on_a_malformed_setting(monkeypatch):
     monkeypatch.setattr(settings, "mcp_client_tokens", "claude-code:short")
     with pytest.raises(mcp_auth.ClientTokenError):
         main.build_app()
+
+
+# --------------------------------------------------------------------------
+# `make doctor`'s client row
+# --------------------------------------------------------------------------
+
+
+def test_doctor_row_names_clients_and_never_tokens(monkeypatch, capsys):
+    monkeypatch.setattr(
+        settings, "mcp_client_tokens", f"open-webui:{WEBUI},claude-code:{CLAUDE}"
+    )
+    assert mcp_auth.main() == 0
+    out = capsys.readouterr().out
+    assert out.startswith("[  ok  ] mcp clients") and "claude-code, open-webui" in out
+    assert WEBUI not in out and CLAUDE not in out
+
+
+def test_doctor_row_warns_when_no_client_is_approved(monkeypatch, capsys):
+    monkeypatch.setattr(settings, "mcp_client_tokens", None)
+    assert mcp_auth.main() == 0
+    assert capsys.readouterr().out.startswith("[ warn ] MCP_CLIENT_TOKENS")
+
+
+@pytest.mark.skipif(
+    shutil.which("make") is None or not (ROOT / "Makefile").exists(),
+    reason="needs make and the Makefile",
+)
+@pytest.mark.parametrize("worker_rc", [0, 1])
+@pytest.mark.parametrize("server_up", [True, False])
+def test_make_doctor_asks_mcp_server_and_keeps_the_workers_verdict(
+    tmp_path, worker_rc, server_up
+):
+    """The worker is not given the tokens (ADR-037), so asking it reported
+    "unset" on a working install. A stopped server is a warning, and must not
+    hide, or invent, a failure the worker's own checks found."""
+    fake = tmp_path / "compose"
+    fake.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        f'  "run --rm ingestion-worker doctor") echo WORKER; exit {worker_rc};;\n'
+        f'  "exec -T mcp-server python -m app.mcp_auth") {"echo CLIENTS" if server_up else "exit 1"};;\n'
+        '  *) echo "unexpected: $*"; exit 9;;\n'
+        "esac\n"
+    )
+    fake.chmod(0o755)
+    done = subprocess.run(
+        ["make", "-s", "--no-print-directory", "doctor", f"COMPOSE={fake}"],
+        cwd=ROOT, capture_output=True, text=True, timeout=60,
+    )
+    assert (done.returncode != 0) == (worker_rc != 0), done.stdout + done.stderr
+    assert "WORKER" in done.stdout and "unexpected" not in done.stdout
+    assert ("CLIENTS" in done.stdout) == server_up
+    assert ("[ warn ] mcp clients" in done.stdout) == (not server_up)

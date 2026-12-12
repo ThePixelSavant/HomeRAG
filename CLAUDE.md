@@ -395,6 +395,9 @@ before the MCP app sees anything.
 
 - **Fails closed.** Unset refuses everyone; a malformed entry raises at
   startup. Do not make either skip and carry on.
+- **`make doctor` asks `mcp-server` for its clients** (`python -m
+  app.mcp_auth`). The worker has no client tokens, so a check there always
+  reads "unset". Do not hand them to the worker to fix a doctor row.
 - **Pure ASGI**, not `BaseHTTPMiddleware`, which buffers and breaks SSE.
 - `main()` runs uvicorn on `build_app()` itself, so `mcp.run()` would bypass
   the gate. Do not switch back.

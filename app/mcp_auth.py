@@ -140,3 +140,24 @@ async def _unauthorized(send) -> None:
         }
     )
     await send({"type": "http.response.body", "body": body})
+
+
+def main() -> int:
+    """Print one `rag doctor` row: the clients this container's setting names.
+
+    Run inside mcp-server, the only container given MCP_CLIENT_TOKENS. Names
+    only, never a token. A malformed setting cannot be reported from here: the
+    server does not start on one, so there is no container to run this in.
+    """
+    from app.config import settings
+
+    clients = parse_client_tokens(settings.mcp_client_tokens)
+    if clients:
+        print(f"[  ok  ] {'mcp clients':<26} {', '.join(sorted(clients))}")
+    else:
+        print(f"[ warn ] {'MCP_CLIENT_TOKENS':<26} unset; mcp-server refuses every request")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
