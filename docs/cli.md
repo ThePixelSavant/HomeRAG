@@ -435,7 +435,9 @@ rag ledger [START=2026-09-01] [END=2026-09-30] [MERCHANT="Costco"] [CATEGORY=din
 The same query `query_ledger` gives a model, run as you: sums come from SQL
 over integer cents, never from reading text. `needs_review_count` says how many
 rows in the total are flagged. `MERCHANT` matches part of the name in any case,
-so `MERCHANT="batteries plus"` finds "Batteries Plus Bulbs #583".
+so `MERCHANT="batteries plus"` finds "Batteries Plus Bulbs #583". `CATEGORY`
+takes any case, and an unknown one is an error that lists the valid ones. A
+model gets the same figures as text (`"$306.84"`) instead of cents.
 
 #### `rag ledger-review` — what needs a human
 

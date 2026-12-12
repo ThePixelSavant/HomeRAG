@@ -369,6 +369,12 @@ images scaled to 1536 px. A markdown note under `receipts` is still text.
 - **`query_ledger`'s merchant filter is a case-insensitive contains**, LIKE
   wildcards escaped. The model cannot know the printed name: "Batteries Plus"
   matched nothing exactly against "Batteries Plus Bulbs #583".
+- **A model never sees cents** (ADR-040): `receipts.ledger_for_model` sends
+  `total` and `amount` as text. Given `30684`, Qwen4 wrote $306.82. `category`
+  is folded to its stored spelling **before** `_gate`, so an unknown one is
+  refused without costing an approval. `rag ledger` still prints cents.
+  Reword a tool description only with a rerun of the chat eval: listing the
+  categories made Coder-Next filter by `other` unasked and halve a total.
 
 - **The model copies strings; Python does arithmetic.** Amounts and dates come
   back as printed; `receipts.parse_amount` (Decimal to integer cents) and

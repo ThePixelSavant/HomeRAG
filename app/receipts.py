@@ -223,6 +223,55 @@ def _money(cents: int | None) -> str:
     return "?" if cents is None else f"{cents / 100:.2f}"
 
 
+def money(cents: int | None, currency: str | None = DEFAULT_CURRENCY) -> str | None:
+    """Cents as text to quote: "$1,306.84", "-$3.00", "12.00 CAD". Integer
+    arithmetic only, so no figure passes through a float."""
+    if cents is None:
+        return None
+    sign = "-" if cents < 0 else ""
+    whole, part = divmod(abs(cents), 100)
+    figure = f"{whole:,}.{part:02d}"
+    if (currency or DEFAULT_CURRENCY) == DEFAULT_CURRENCY:
+        return f"{sign}${figure}"
+    return f"{sign}{figure} {currency}"
+
+
+def normalise_category(value: str) -> str:
+    """The stored spelling of a category, or ValueError naming the valid ones."""
+    category = str(value).strip().lower()
+    if category not in CATEGORIES:
+        raise ValueError(f"category must be one of {', '.join(CATEGORIES)}; got {value!r}")
+    return category
+
+
+def ledger_for_model(result: dict) -> dict:
+    """A `query_ledger` result with every amount as text, and no cents.
+
+    The model copies strings; Python does arithmetic (ADR-040). Given
+    `total_cents: 30684`, Qwen4 once wrote "$306.82". The cents are removed
+    rather than sent alongside, so there is nothing left to convert. The CLI
+    keeps the integer result.
+    """
+    out = {k: v for k, v in result.items() if k not in ("rows", "total_cents")}
+    out["total"] = money(result["total_cents"], result.get("currency"))
+    rows = []
+    for row in result["rows"]:
+        shown = {k: v for k, v in row.items() if k not in ("amount_cents", "total_cents")}
+        currency = row.get("currency")
+        if "amount_cents" in row:
+            shown["amount"] = money(row["amount_cents"], currency)
+        if "total_cents" in row:
+            shown["total"] = money(row["total_cents"], result.get("currency"))
+        if row.get("line_items"):
+            shown["line_items"] = [
+                {**{k: v for k, v in item.items() if k != "amount_cents"},
+                 "amount": money(item.get("amount_cents"), currency)}
+                for item in json.loads(row["line_items"])
+            ]
+        rows.append(shown)
+    return {"rows": rows, **out}
+
+
 def validate(
     raw: dict,
     *,

@@ -506,3 +506,80 @@ def test_the_ledger_matches_part_of_a_merchant_name(receipts_inbox, vision):
     # LIKE wildcards in the name are literal, not patterns.
     assert ledger("%")["count"] == 0
     assert ledger("B_tteries")["count"] == 0
+
+
+# --------------------------------------------------------------------------
+# What query_ledger gives a model (ADR-040)
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "cents,currency,text",
+    [
+        (30684, "USD", "$306.84"), (130684, None, "$1,306.84"), (5, "USD", "$0.05"),
+        (-1000, "USD", "-$10.00"), (0, "USD", "$0.00"), (1200, "CAD", "12.00 CAD"),
+        # Past 2**53 cents a float would already be wrong.
+        (9007199254740993, "USD", "$90,071,992,547,409.93"),
+        (None, "USD", None),
+    ],
+)
+def test_money_is_exact_text(cents, currency, text):
+    assert receipts.money(cents, currency) == text
+
+
+def _keys(value):
+    if isinstance(value, dict):
+        for k, v in value.items():
+            yield k
+            yield from _keys(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _keys(v)
+
+
+@pytest.mark.parametrize("group_by", [None, "merchant"])
+def test_a_model_gets_amounts_as_text_and_never_cents(receipts_inbox, vision, group_by):
+    """Given 30684 cents, Qwen4 wrote $306.82. Nothing is left to convert."""
+    from app.vault import service
+
+    vision(_clean())
+    _photo(receipts_inbox / "coffee.jpg")
+    _run(receipts_inbox)
+
+    result = service.query_ledger(ctx=service.Context(), group_by=group_by)
+    shown = receipts.ledger_for_model(result)
+    assert shown["total"] == "$12.62"
+    assert shown["count"] == 1 and shown["needs_review_count"] == result["needs_review_count"]
+    assert not [k for k in _keys(shown) if "cents" in k]
+    row = shown["rows"][0]
+    if group_by:
+        assert (row["bucket"], row["n"], row["total"]) == ("Blue Bottle Coffee", 1, "$12.62")
+    else:
+        assert row["amount"] == "$12.62"
+        assert [i["amount"] for i in row["line_items"]] == ["$5.50", "$4.25"]
+    # The CLI's integer result is untouched.
+    assert result["total_cents"] == 1262
+
+
+def test_the_ledger_category_is_matched_in_any_case(receipts_inbox, vision):
+    """Asked for "Dining", an exact match found nothing, and the model told the
+    owner they had no dining spending."""
+    from app.vault import service
+
+    vision(_clean())
+    _photo(receipts_inbox / "coffee.jpg")
+    _run(receipts_inbox)
+    for spelling in ("dining", "Dining", " DINING "):
+        assert service.query_ledger(ctx=service.Context(), category=spelling)["count"] == 1
+
+
+def test_the_ledger_tool_does_not_list_the_categories():
+    """Listed, Coder-Next began adding `category: other` to a question about
+    one merchant, and halved its total in 3 runs of 5 (ADR-040). The refusal
+    of an unknown category names them instead."""
+    from app import vault_server
+
+    doc = vault_server.query_ledger.__doc__
+    assert [c for c in receipts.CATEGORIES if c in doc] == ["dining"]
+    with pytest.raises(ValueError, match=", ".join(receipts.CATEGORIES)):
+        receipts.normalise_category("Restaurants")

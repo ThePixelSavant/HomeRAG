@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from app import documents
+from app import documents, receipts
 from app.config import settings
 from app.domains import Tier, UnknownDomainError, domains_in, tier_of
 from app.pipeline import embedder
@@ -329,6 +329,12 @@ def query_ledger(
             f"Unsupported group_by {group_by!r}. Allowed: {', '.join(sorted(LEDGER_GROUPS))}"
         )
 
+    # Folded to the stored spelling before the gate: "Dining" matched nothing,
+    # and the model reported no dining spending. An unknown one is refused here
+    # so it never costs the owner an approval that can only return nothing.
+    if filters.get("category"):
+        filters["category"] = receipts.normalise_category(filters["category"])
+
     # Flat, and in the tool's own parameter names, so the whole thing can be
     # handed back to the caller to re-send. `filters` is spread rather than
     # nested for the same reason. canonical() drops the None values, so an
@@ -498,8 +504,6 @@ def resolve_ledger(
     a model's reading, so `12,49` and `$12.49` mean what they mean there, and
     the previous notes are kept after the resolution so the history survives.
     """
-    from app import receipts
-
     if not AGENT.is_unlocked():
         raise VaultSealed("Vault is sealed. Run `make unlock` at a terminal first.")
 
