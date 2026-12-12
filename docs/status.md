@@ -13,7 +13,7 @@ As of `feat/receipts-ledger` at `48ec15e`, 2026-10-19. Phase 1 and 1.6 are on `m
 | Open tier | 38 active documents (+1 retracted), 1,229 chunks: `manuals` 641, `notes` 588 |
 | Retrieval | `make eval`: hit@3 **80%**, hit@1 53%, MRR 0.656 over 15 questions; a model reads ~2,920 chars per search |
 | Vault | Sealed at this refresh, so counts are as of 2026-09-27: 12 documents, 9 transcripts (500 chunks) and 3 receipts; ledger of 3 rows, 2 flagged. All three gates exercised end to end |
-| Stack | 3 containers up, all running as the host user; llama-server serves `qwen3-coder-next` + `qwen3-vl` (router); `make doctor` 10 ok, 6 warn, 0 fail |
+| Stack | 3 containers up, all running as the host user; llama-server serves `qwen3-coder-next` + `qwen4` (router; `qwen4` replaced `qwen3-vl`, ADR-039); `make doctor` 10 ok, 6 warn, 0 fail |
 
 The warnings are six empty inbox domains, which is expected. Nothing is
 waiting on a human any more — see [Blocked on you](#blocked-on-you).
@@ -139,8 +139,8 @@ from unit tests.
 | `dev-notes` cannot reach the data root | In the worker container `/data` and `/docs/RAG/data` report the same `(st_dev, st_ino)`, which `enumerate_files` prunes (ADR-036) |
 | `rebuild-index` keeps tombstones | `test_rebuild_index_keeps_tombstones_and_lifecycle`: retracted and superseded rows survive, hashes blanked (ADR-037) |
 | One approval is one bounded request | `test_security.py`: `limit` -1, 0, 10**6, True and `before`/`after` out of range raise before a grant exists; the served schemas carry the bounds (ADR-037) |
-| The parent refuses forged parse-worker records | `test_vault_ingest.py`: foreign `doc_id`, absolute and `..` and unsent `rel_uri`, tombstoned `doc_id`, 12-byte vector all refused; a ledger failure leaves no document, chunk or ledger row; `receipts-reread` with a hostile stored uri writes nothing outside its directory (ADR-037) |
-| Make takes user values literally | `test_makefile_injection.py`: 16 targets and `add` run with backtick, quote, `$(shell)`, `$$(...)` payloads; nothing runs and the argument arrives intact; fails against the old Makefile (ADR-037) |
+| The parent refuses forged parse-worker records | `test_vault_ingest.py`: foreign `doc_id`, absolute and `..` and unsent `rel_uri`, tombstoned `doc_id`, 12-byte vector all refused; a ledger failure leaves no document, chunk or ledger row; `receipts-reread` and `receipts-compare` with a hostile stored uri write nothing outside their directory (ADR-037) |
+| Make takes user values literally | `test_makefile_injection.py`: 17 targets and `add` run with backtick, quote, `$(shell)`, `$$(...)` payloads; nothing runs and the argument arrives intact; fails against the old Makefile (ADR-037) |
 | The worker holds no admin key | `test_compose.py`: no `env_file`, `QDRANT_API_KEY` is `${QDRANT_WORKER_TOKEN:-}` and `get_client` refuses an empty key, `qdrant-admin` is profile `admin` and the only holder of the main key; `test_tenants.py`: worker token claims (collection pair, `value_exists`, `exp`); `test_extract_env.py`: poppler gets no secrets (ADR-037). Not yet exercised against a live Qdrant 1.20: owner go-live below |
 | `mcp-server` cannot reach the vault | No DNS, and a raw-IP connect to `mcp-vault` times out between bridges |
 | Section chunking improves retrieval | `make eval` before/after on 14 questions: hit@3 71%→79%, hit@1 36%→57%, top-3 size −36%; SH-01A poly-mode answer 8th→2nd (ADR-025) |

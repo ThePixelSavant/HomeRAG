@@ -236,3 +236,26 @@ def test_worker_token_can_be_minted_before_it_exists():
     compose command -- including `make worker-token` -- fail while unset."""
     text = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text()
     assert "${QDRANT_WORKER_TOKEN:?" not in text
+
+
+def test_compose_vision_model_default_matches_settings(services):
+    """A `${VAR:-x}` default in compose always reaches the container, so it
+    overrides the Settings default whenever .env leaves the variable unset.
+
+    After ADR-039 moved `vision_model` to qwen4, compose still defaulted to
+    qwen3-vl. Ingestion would have asked the router for a model it no longer
+    serves.
+    """
+    expected = Settings.model_fields["vision_model"].default
+    for name, service in services.items():
+        value = (service.get("environment") or {}).get("VISION_MODEL")
+        if value is None:
+            continue
+        m = re.fullmatch(r"\$\{VISION_MODEL:-([^}]*)\}", str(value))
+        assert m, f"{name}: VISION_MODEL should be ${{VISION_MODEL:-...}}, got {value!r}"
+        assert m.group(1) == expected, name
+    example = dict(
+        line.split("=", 1) for line in (ROOT / ".env.example").read_text().splitlines()
+        if line.startswith("VISION_MODEL=")
+    )
+    assert example.get("VISION_MODEL") == expected

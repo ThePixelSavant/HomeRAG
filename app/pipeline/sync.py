@@ -762,6 +762,156 @@ def _write_ledger(vconn, source: Source, record: dict, result: SourceResult) -> 
     result.receipts_flagged += row["needs_review"]
 
 
+def _filed_receipts(vconn, uri: str | None) -> dict[tuple[str, str], list]:
+    """Active receipts with a stored original, grouped by (source_id, domain)."""
+    placeholders = ",".join("?" for _ in receipts.RECEIPT_DOMAINS)
+    sql = (
+        "SELECT d.doc_id, d.source_id, d.domain, d.uri, d.mtime FROM documents d "
+        f"JOIN blobs b ON b.doc_id = d.doc_id WHERE d.domain IN ({placeholders}) "
+        "AND d.lifecycle = ?"
+    )
+    params: list = [*sorted(receipts.RECEIPT_DOMAINS), documents.ACTIVE]
+    if uri:
+        sql += " AND d.uri = ?"
+        params.append(uri)
+    batches: dict[tuple[str, str], list] = {}
+    for row in vconn.execute(sql, params).fetchall():
+        if Path(row["uri"]).suffix.lower() in receipts.RECEIPT_SUFFIXES:
+            batches.setdefault((row["source_id"], row["domain"]), []).append(row)
+    return batches
+
+
+@contextmanager
+def _decrypted_originals(vconn, docs):
+    """Decrypt originals into a private in-memory directory for the keyless
+    parse worker; yields (directory, [(doc, file)], [refused doc]). The
+    plaintext is gone on exit."""
+    shm = Path("/dev/shm")
+    with tempfile.TemporaryDirectory(dir=shm if shm.is_dir() else None, prefix="reread-") as tmp:
+        os.chmod(tmp, 0o700)
+        root = Path(tmp).resolve()
+        pairs, refused = [], []
+        for doc in docs:
+            stored = Path(doc["uri"])
+            target = root / stored
+            # The stored uri is data a forged record could once set.
+            # Decrypted originals exist only inside tmp.
+            if stored.is_absolute() or ".." in stored.parts or root not in target.resolve().parents:
+                refused.append(doc)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as out:
+                out.write(vault_blobs.load(vconn, AGENT.key(), doc["doc_id"]))
+            # The file's date is the fallback when no date is read;
+            # keep the original's, not the moment it was decrypted.
+            if doc["mtime"]:
+                os.utime(target, (doc["mtime"], doc["mtime"]))
+            pairs.append((doc, Path(tmp) / stored))
+        yield Path(tmp), pairs, refused
+
+
+RECEIPT_SUM_FIELDS = ("subtotal", "tax", "tip", "discounts", "total")
+
+
+def _receipt_sums(raw_extraction: str | None) -> dict[str, str | None]:
+    """The summary amounts a reading returned, as the model printed them.
+
+    Validation keeps only the total, so a missing tax shows up as a sum that
+    does not add up with nothing saying why. These are the unvalidated
+    strings: for display, never for arithmetic. Control characters are
+    dropped, since they came from the process that read the file.
+    """
+    try:
+        extra = json.loads(raw_extraction or "{}")
+    except ValueError:
+        return {}
+    reading = extra.get("receipt") if isinstance(extra, dict) else None
+    if not isinstance(reading, dict):
+        return {}
+    return {
+        f: None if reading.get(f) is None
+        else "".join(c for c in str(reading[f]) if c.isprintable())[:40]
+        for f in RECEIPT_SUM_FIELDS
+    }
+
+
+def compare_receipts(*, uri: str | None = None) -> list[dict]:
+    """Read filed receipts again and set each reading beside its ledger row.
+
+    For judging a new vision model or prompt before `reread_receipts` commits
+    to it: the worker container is started with VISION_MODEL set to the
+    candidate, which the parse worker's environment allowlist passes through.
+    Same path as a re-read -- decrypted into /dev/shm, read by the keyless
+    parse worker, validated here -- but NOTHING is written: no chunks, no
+    ledger row, no commit. The duplicate check is skipped, since it compares
+    against other documents and changes no field being compared.
+
+    One worker per receipt, so `seconds` is that receipt's own wall time. It
+    includes the worker's start and embedder load, a few seconds against a
+    reading's tens.
+    """
+    out: list[dict] = []
+    vconn = AGENT.connect()
+    try:
+        for (source_id, domain), docs in _filed_receipts(vconn, uri).items():
+            with _decrypted_originals(vconn, docs) as (tmp, pairs, refused):
+                out.extend(
+                    {"uri": doc["uri"], "filed": [], "filed_sums": {}, "read": None,
+                     "read_sums": {}, "input": None, "seconds": 0.0,
+                     "error": "refused: not a path inside the source"}
+                    for doc in refused
+                )
+                source = Source(id=source_id, type=LOCAL, domain=domain, path=tmp)
+                for doc, path in pairs:
+                    stored = vconn.execute(
+                        "SELECT raw_extraction FROM documents WHERE doc_id=?", (doc["doc_id"],)
+                    ).fetchone()
+                    entry = {
+                        "uri": doc["uri"],
+                        "filed": [dict(r) for r in vconn.execute(
+                            "SELECT * FROM ledger WHERE doc_id=? ORDER BY id", (doc["doc_id"],)
+                        )],
+                        "filed_sums": _receipt_sums(stored["raw_extraction"] if stored else None),
+                        "read": None, "read_sums": {}, "input": None, "error": None,
+                    }
+                    started = time.monotonic()
+                    try:
+                        records = _run_parse_worker(source, [path], known={}, tombstoned=())
+                    except ParseWorkerFailed as exc:
+                        records, entry["error"] = [], str(exc)
+                    entry["seconds"] = round(time.monotonic() - started, 1)
+                    record = records[0] if records else {}
+                    if not isinstance(record, dict):
+                        # It crossed from the process that parsed the file.
+                        record, entry["error"] = {}, "the parse worker returned a malformed record"
+                    mtime = record.get("mtime")
+                    if not isinstance(mtime, (int, float)) or isinstance(mtime, bool):
+                        mtime = doc["mtime"] or 0
+                    if record.get("outcome") == parse_worker.INDEXED and record.get("receipt") is not None:
+                        entry["read"] = receipts.validate(
+                            record["receipt"],
+                            fallback_date=dt.datetime.fromtimestamp(
+                                mtime, dt.timezone.utc
+                            ).date().isoformat(),
+                            extracted_by=record.get("extractor") or "vlm",
+                            source_id=source_id,
+                            domain=domain,
+                        )
+                        entry["read_sums"] = _receipt_sums(record.get("raw_extraction"))
+                        try:
+                            extra = json.loads(record.get("raw_extraction") or "{}")
+                            entry["input"] = extra.get("receipt_input") if isinstance(extra, dict) else None
+                        except ValueError:
+                            pass
+                    elif not entry["error"]:
+                        entry["error"] = record.get("error") or f"outcome {record.get('outcome')!r}"
+                    out.append(entry)
+    finally:
+        vconn.close()
+    return out
+
+
 def reread_receipts(run_id: str, *, uri: str | None = None) -> SourceResult:
     """Read filed receipts again, from their encrypted originals.
 
@@ -782,53 +932,17 @@ def reread_receipts(run_id: str, *, uri: str | None = None) -> SourceResult:
     vconn = AGENT.connect()
     vault_store.init(vconn)
     try:
-        placeholders = ",".join("?" for _ in receipts.RECEIPT_DOMAINS)
-        sql = (
-            "SELECT d.doc_id, d.source_id, d.domain, d.uri, d.mtime FROM documents d "
-            f"JOIN blobs b ON b.doc_id = d.doc_id WHERE d.domain IN ({placeholders}) "
-            "AND d.lifecycle = ?"
-        )
-        params: list = [*sorted(receipts.RECEIPT_DOMAINS), documents.ACTIVE]
-        if uri:
-            sql += " AND d.uri = ?"
-            params.append(uri)
-        rows = [
-            r for r in vconn.execute(sql, params).fetchall()
-            if Path(r["uri"]).suffix.lower() in receipts.RECEIPT_SUFFIXES
-        ]
-        batches: dict[tuple[str, str], list] = {}
-        for row in rows:
-            batches.setdefault((row["source_id"], row["domain"]), []).append(row)
-
-        shm = Path("/dev/shm")
-        for (source_id, domain), docs in batches.items():
-            with tempfile.TemporaryDirectory(dir=shm if shm.is_dir() else None, prefix="reread-") as tmp:
-                os.chmod(tmp, 0o700)
-                files = []
-                for doc in docs:
-                    stored = Path(doc["uri"])
-                    root = Path(tmp).resolve()
-                    target = (root / stored)
-                    # The stored uri is data a forged record could once set.
-                    # Decrypted originals exist only inside tmp.
-                    if stored.is_absolute() or ".." in stored.parts or root not in target.resolve().parents:
-                        result.failed += 1
-                        result.notes.append(f"{doc['uri']}: refused: not a path inside the source")
-                        continue
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                    with os.fdopen(fd, "wb") as out:
-                        out.write(vault_blobs.load(vconn, AGENT.key(), doc["doc_id"]))
-                    # The file's date is the fallback when no date is read;
-                    # keep the original's, not the moment it was decrypted.
-                    if doc["mtime"]:
-                        os.utime(target, (doc["mtime"], doc["mtime"]))
-                    files.append(Path(tmp) / stored)
+        for (source_id, domain), docs in _filed_receipts(vconn, uri).items():
+            with _decrypted_originals(vconn, docs) as (tmp, pairs, refused):
+                for doc in refused:
+                    result.failed += 1
+                    result.notes.append(f"{doc['uri']}: refused: not a path inside the source")
+                files = [path for _, path in pairs]
                 result.docs_seen += len(files)
                 if not files:
                     continue
 
-                source = Source(id=source_id, type=LOCAL, domain=domain, path=Path(tmp))
+                source = Source(id=source_id, type=LOCAL, domain=domain, path=tmp)
                 records = _run_parse_worker(source, files, known={}, tombstoned=())
                 _write_vault_records(
                     vconn, source, records, run_id, result, files,

@@ -179,7 +179,7 @@ data/inbox/receipts/coffee.jpg
        ├─ file hash unchanged?    → skipped before the model is asked
        ├─ PDF text layer?         → sent as text      (cheap)
        │  else                    → pdftoppm / Pillow → ≤1536 px JPEG
-       ├─ vlm.read_json           → llama-server "qwen3-vl", JSON-schema constrained
+       ├─ vlm.read_json           → llama-server "qwen4", JSON-schema constrained
        └─ record: rendered text + chunks + vectors + the RAW reading
   └─ sync (holds the key)
        ├─ chunks → vault.db       (search_vault finds the rendered text)

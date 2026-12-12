@@ -74,6 +74,18 @@ def test_impossible_or_unreadable_dates_are_refused(printed):
     assert iso is None and note
 
 
+# --- schema -----------------------------------------------------------------
+
+
+def test_every_field_must_be_written_even_as_null():
+    """An optional property can be left out of a constrained answer: Qwen4
+    omitted a receipt's tax, failing the sum check on correct lines."""
+    assert set(receipts.SCHEMA["required"]) == set(receipts.SCHEMA["properties"])
+    for name, spec in receipts.SCHEMA["properties"].items():
+        if name != "line_items":
+            assert "null" in spec["type"], f"{name} must stay nullable: not every receipt prints it"
+
+
 # --- validation -------------------------------------------------------------
 
 
@@ -166,6 +178,18 @@ def test_an_unknown_category_is_other_and_a_missing_currency_is_usd():
     assert row["category"] == "other"
     assert row["currency"] == "USD"
     assert row["needs_review"] == 0
+
+
+def test_a_bare_dollar_sign_is_usd_without_review():
+    row = _validate(_clean(currency="$"))
+    assert row["currency"] == "USD"
+    assert row["needs_review"] == 0
+
+
+def test_another_currency_symbol_still_goes_to_review():
+    row = _validate(_clean(currency="€"))
+    assert row["currency"] == "USD"
+    assert row["needs_review"] == 1
 
 
 def test_merchants_match_loosely_for_duplicates():
@@ -276,7 +300,7 @@ def test_a_photographed_receipt_reaches_the_ledger(receipts_inbox, vision):
 
     (row,) = _ledger()
     assert (row["merchant"], row["amount_cents"], row["txn_date"]) == ("Blue Bottle Coffee", 1262, "2026-09-24")
-    assert row["extracted_by"] == "vlm:qwen3-vl"
+    assert row["extracted_by"] == "vlm:qwen4"
     assert not any(receipts_inbox.iterdir()), "the plaintext photo should have been consumed"
 
     # What was sent: one scaled-down image, and a schema to answer in.
@@ -403,6 +427,42 @@ def test_filed_receipts_can_be_read_again_from_their_originals(receipts_inbox, v
         assert conn.execute("SELECT COUNT(*) FROM blobs").fetchone()[0] == 1
     finally:
         conn.close()
+
+
+def test_a_comparison_reads_again_and_writes_nothing(receipts_inbox, vision):
+    """`receipts-compare` is for judging a model before committing to it, so
+    the filed row, the chunks and the vault file must all be as they were."""
+    from app.pipeline import sync
+    from app.vault.keyagent import AGENT
+
+    stub = vision(_clean(total="21.62"))
+    _photo(receipts_inbox / "coffee.jpg")
+    _run(receipts_inbox)
+    before = _ledger()
+
+    def snapshot():
+        conn = AGENT.connect()
+        try:
+            return [tuple(r) for r in conn.execute("SELECT chunk_id, text FROM chunks ORDER BY chunk_id")]
+        finally:
+            conn.close()
+
+    chunks_before = snapshot()
+
+    stub.reading = _clean()
+    (entry,) = sync.compare_receipts()
+
+    assert entry["uri"] == "coffee.jpg" and entry["error"] is None
+    assert entry["input"] == "1 image(s)"
+    assert entry["filed"][0]["amount_cents"] == 2162 and entry["filed"][0]["needs_review"] == 1
+    assert (entry["read"]["amount_cents"], entry["read"]["needs_review"]) == (1262, 0)
+    # The raw summary amounts, from the stored reading and the new one.
+    assert entry["filed_sums"]["total"] == "21.62"
+    assert entry["read_sums"]["total"] == stub.reading["total"]
+    assert set(entry["read_sums"]) == set(sync.RECEIPT_SUM_FIELDS)
+    assert len(stub.requests) == 2
+    assert _ledger() == before
+    assert snapshot() == chunks_before
 
 
 def test_a_reread_leaves_no_plaintext_behind(receipts_inbox, vision, tmp_path, monkeypatch):
