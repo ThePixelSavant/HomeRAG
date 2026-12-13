@@ -17,7 +17,8 @@ Defended against:
 | Threat | Mechanism |
 |---|---|
 | A model deciding on its own to read financial records | Per-request approval, granted at a TTY |
-| A prompt-injected model exfiltrating vault data | Same, plus a typed confirmation naming the principal and query |
+| A prompt-injected model exfiltrating vault data | Same, plus a typed confirmation naming the principal and query. After an approval, Open WebUI's Content-Security-Policy stops the reply sending it out in an image URL (`~/Dev/LLM` ADR-013); a link you click yourself is not stopped |
+| A web page or container using llama-server | It requires `LLAMA_API_KEY` ([ADR-043](decisions.md#adr-043-the-worker-sends-llama-server-an-api-key)) |
 | An unapproved agent, container or browser page querying the open tier | `mcp-server` refuses any request without a per-client token from `MCP_CLIENT_TOKENS`; Qdrant itself requires a key, so it cannot be read around `mcp-server` ([ADR-033](decisions.md#adr-033-the-open-tier-mcp-server-takes-only-approved-clients)) |
 | One tenant of a shared Qdrant reading or altering another's index | Each tenant's token names only their own collections, and Qdrant refuses the rest, including probing for names. Tokens are revocable per tenant, and tokens signed with the read-only key are rejected ([ADR-035](decisions.md#adr-035-tenants-share-one-qdrant-each-confined-by-qdrant-to-their-own-collections)) |
 | A compromised `mcp-server` or worker minting identity assertions | Neither receives `VAULT_JWT_SECRET`: it lives in `.env.vault`, read by `mcp-vault` alone; `tests/test_compose.py` holds it there |

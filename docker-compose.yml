@@ -305,6 +305,10 @@ services:
       # compose command fail until it was set. The worker refuses to run
       # without it instead: qdrant_store.get_client raises QdrantKeyMissing.
       QDRANT_API_KEY: ${QDRANT_WORKER_TOKEN:-}
+      # llama-server's key (ADR-043). Here and not in x-ingest-env: qdrant-admin
+      # never calls the model. `:-` for the same reason as the token above; a
+      # missing key is a 401 that names this variable.
+      LLAMA_API_KEY: ${LLAMA_API_KEY:-}
     volumes:
       - ./data:/data
       - ./sources.yaml:/app/sources.yaml:ro

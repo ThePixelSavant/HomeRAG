@@ -96,6 +96,10 @@ class Settings(BaseSettings):
 
     # --- Vision model (receipt extraction) ---
     llama_url: str = "http://llama-server:8080"
+    # llama-server refuses requests without it (ADR-043). The same value as
+    # LLAMA_API_KEY in ~/Dev/LLM/.env. The one secret the parse worker is
+    # given, because the parse worker is what calls the model.
+    llama_api_key: str | None = None
     # The id llama-server's router serves the vision model under: receipts and
     # PDF page transcription. Qwen4 replaced qwen3-vl (ADR-039). Which model
     # answers RAG chats is set by the Open WebUI preset, not here (ADR-042).

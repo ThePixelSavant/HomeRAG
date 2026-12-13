@@ -1617,3 +1617,27 @@ three, so a sequence of steps should be read off the cited page.
 
 **Revisit if:** the eval is rerun with a different result, or a chat model
 appears that passes the procedure questions.
+
+## ADR-043: The worker sends llama-server an API key
+
+**Chosen:** `LLAMA_API_KEY` in `.env`, the same value as in `~/Dev/LLM/.env`,
+given to `ingestion-worker` only and sent by `app/pipeline/vlm.py`.
+
+llama-server used to answer anyone who could reach it, which included any web
+page open in the owner's browser (`~/Dev/LLM` ADR-012). It now refuses requests
+without the key, and receipts and page transcription are the one caller on this
+side.
+
+**The parse worker gets it**, unlike every other secret (ADR-037), because the
+parse worker is what calls the model. A parser exploit there could already use
+the model; the key adds model time and no data.
+
+It is `:-` in compose, not `:?`, for the same reason as `QDRANT_WORKER_TOKEN`:
+compose interpolates every service before filtering by profile. A missing or
+wrong key is a 401, reported as `LLAMA_API_KEY in .env must match`.
+
+**Rejected:** a separate key per client. llama-server accepts several, but they
+all grant the same thing.
+
+**Cost:** `mcp-vault` reads all of `.env`, so it holds the key too. It is not on
+`llm-net` and cannot use it.

@@ -125,6 +125,13 @@ def test_the_worker_that_parses_untrusted_files_never_holds_the_main_key(service
     assert not _env_keys(worker) & secrets
 
 
+def test_only_the_worker_gets_the_llama_server_key(services):
+    """ADR-043. `:-`, so `make worker-token` still runs before it is set."""
+    holders = [n for n, svc in services.items() if "LLAMA_API_KEY" in _env_keys(svc)]
+    assert holders == ["ingestion-worker"]
+    assert services["ingestion-worker"]["environment"]["LLAMA_API_KEY"] == "${LLAMA_API_KEY:-}"
+
+
 def test_the_main_key_lives_in_an_admin_profile_that_parses_nothing(services):
     admin = services["qdrant-admin"]
     assert admin["profiles"] == ["admin"]
