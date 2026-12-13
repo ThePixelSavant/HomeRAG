@@ -96,12 +96,17 @@ def _ask(prompt: str, content: list[dict], max_tokens: int | None, **extra) -> s
         **extra,
     }
     url = f"{settings.llama_url.rstrip('/')}/v1/chat/completions"
+    headers = {"Authorization": f"Bearer {settings.llama_api_key}"} if settings.llama_api_key else {}
     try:
-        response = httpx.post(url, json=body, timeout=settings.vision_timeout_seconds)
+        response = httpx.post(url, json=body, headers=headers, timeout=settings.vision_timeout_seconds)
         response.raise_for_status()
         choice = response.json()["choices"][0]
         answer = choice["message"]["content"]
     except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 401:
+            raise VisionError(
+                f"{url} refused the API key: LLAMA_API_KEY in .env must match ~/Dev/LLM/.env"
+            ) from None
         raise VisionError(
             f"{url} refused the request ({exc.response.status_code}): {exc.response.text[:200]}"
         ) from None

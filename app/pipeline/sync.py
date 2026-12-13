@@ -528,6 +528,8 @@ def _sync_open_doc(conn, source: Source, path: Path, doc, run_id: str, result: S
 # its environment holds the Qdrant main key -- which also signs every tenant's
 # token -- plus the MCP client tokens and the dashboard token. None of them is
 # needed to parse, chunk or embed, and the child is the half assumed hostile.
+# LLAMA_API_KEY is deliberately absent: the child is what calls llama-server
+# (app/pipeline/vlm.py), and the key buys model time, not data (ADR-043).
 _CHILD_SECRET_SETTINGS = frozenset(
     {"QDRANT_API_KEY", "MCP_CLIENT_TOKENS", "REPORT_TOKEN", "VAULT_JWT_SECRET"}
 )

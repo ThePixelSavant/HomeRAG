@@ -382,6 +382,9 @@ images scaled to 1536 px. A markdown note under `receipts` is still text.
   Reword a tool description only with a rerun of the chat eval: listing the
   categories made Coder-Next filter by `other` unasked and halve a total.
 
+- **llama-server needs `LLAMA_API_KEY`** (ADR-043), the same value as in
+  `~/Dev/LLM/.env`. It is the one secret the parse worker is given: do not add
+  it to `_CHILD_SECRET_SETTINGS`, or every reading fails with a 401.
 - **The model copies strings; Python does arithmetic.** Amounts and dates come
   back as printed; `receipts.parse_amount` (Decimal to integer cents) and
   `parse_date` read them. Never ask the model for a number.

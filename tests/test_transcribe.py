@@ -416,17 +416,18 @@ class _StubVision:
     """llama-server's chat endpoint, answering every request with one reading.
     Over HTTP because the parse worker is a separate interpreter."""
 
-    def __init__(self, markdown, finish_reason="stop"):
-        self.requests = []
+    def __init__(self, markdown, finish_reason="stop", key=None):
+        self.requests, self.auth = [], []
         stub = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):  # noqa: N802
                 stub.requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                stub.auth.append(self.headers.get("Authorization"))
                 data = json.dumps(
                     {"choices": [{"message": {"content": markdown}, "finish_reason": finish_reason}]}
                 ).encode()
-                self.send_response(200)
+                self.send_response(200 if key is None or stub.auth[-1] == f"Bearer {key}" else 401)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
@@ -506,3 +507,19 @@ def test_every_vision_request_is_capped_by_the_server(monkeypatch):
     assert [r["max_tokens"] for r in stub.requests] == [settings.vision_max_tokens] * 2
     assert "response_format" not in stub.requests[0], "a page is asked for as plain text"
     assert "response_format" in stub.requests[1], "a receipt is still schema-constrained"
+
+
+def test_the_llama_server_key_is_sent_and_a_wrong_one_is_named(monkeypatch):
+    """llama-server answers nobody without its key (ADR-043)."""
+    stub = _StubVision("page text", key="dummy-key")
+    monkeypatch.setattr(settings, "llama_url", stub.url)
+    try:
+        monkeypatch.setattr(settings, "llama_api_key", "dummy-key")
+        assert vlm.read_text(prompt="p", images=[b"x"]) == "page text"
+        for wrong in ("other-key", "", None):
+            monkeypatch.setattr(settings, "llama_api_key", wrong)
+            with pytest.raises(vlm.VisionError, match="LLAMA_API_KEY"):
+                vlm.read_text(prompt="p", images=[b"x"])
+    finally:
+        stub.server.shutdown()
+    assert stub.auth == ["Bearer dummy-key", "Bearer other-key", None, None]

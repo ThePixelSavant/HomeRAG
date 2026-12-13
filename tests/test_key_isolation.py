@@ -120,6 +120,7 @@ def test_the_parse_worker_gets_no_secrets(monkeypatch, tmp_path):
         "VAULT_JWT_SECRET": "dummy-jwt",
         "SOMETHING_NEW_AND_SECRET": "dummy-new",
         "LLAMA_URL": "http://llama:8080",
+        "LLAMA_API_KEY": "dummy-llama-key",
         "VISION_MODEL": "qwen4",
         "FASTEMBED_CACHE_PATH": "/models",
     }.items():
@@ -140,6 +141,8 @@ def test_the_parse_worker_gets_no_secrets(monkeypatch, tmp_path):
                    "REPORT_TOKEN", "VAULT_JWT_SECRET", "SOMETHING_NEW_AND_SECRET"):
         assert secret not in env
     assert env["LLAMA_URL"] == "http://llama:8080"
+    # The child calls the model, so it needs this one (ADR-043).
+    assert env["LLAMA_API_KEY"] == "dummy-llama-key"
     assert env["VISION_MODEL"] == "qwen4"
     assert env["FASTEMBED_CACHE_PATH"] == "/models"
     assert "PATH" in env
